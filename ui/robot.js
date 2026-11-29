@@ -66,12 +66,13 @@ page.addEventListener('ipc-message', e => {
 page.addEventListener('did-fail-load', e => { if (e.isMainFrame && e.errorCode !== -3) cantReach(); });
 page.addEventListener('render-process-gone', () => cantReach());
 // An address with nobody on it can hang for minutes before the load fails; give up after 15 s.
+// Only our own load starts the clock: BEacon's iframes, downloads and streams also fire did-start-loading
+// without a new dom-ready, which used to show "Can't reach" at random while Jibo was fine.
 let slow = null;
-page.addEventListener('did-start-loading', () => { clearTimeout(slow); slow = setTimeout(cantReach, 15000); });
 page.addEventListener('dom-ready', () => clearTimeout(slow));
 
 function cantReach() { clearTimeout(slow); page.stop(); page.hidden = true; $('gone').hidden = false; titleEl.textContent = robot.name; actions.textContent = ''; bubble.hidden = true; }
-function load() { $('gone').hidden = true; page.hidden = false; page.src = url; }
+function load() { $('gone').hidden = true; page.hidden = false; clearTimeout(slow); slow = setTimeout(cantReach, 15000); page.src = url; }
 load();
 
 // CI check: press the Store tab, confirm the page followed and is in the 5x1 colours, then convert.
