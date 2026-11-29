@@ -4,7 +4,7 @@
 > New to Jibo revival? Start with [How do I revive my Jibo?](https://www.5x1.com/revive-jibo.html) and the [setup guide](https://jibo.guide). See also [Is 5x1 safe?](https://www.5x1.com/is-5x1-safe.html) and the [privacy policy](https://www.5x1.com/privacy.html).
 > **Free forever:** 5x1's hosted services will stay free, with every feature included: no subscription, no paid tier and no account. The free AI in Agent Mode has a fair-use limit (50 requests per 30 minutes per robot) so the servers can stay free for everyone.
 
-BEep for Windows, Mac and Linux (called BEetle until 2.1; this repository keeps that name). It finds Jibo on your network and opens BEacon, his control panel, in the 5x1 look, with BEep's tabs down the side. It can also turn a modded Jibo into a 5x1 Jibo.
+BEep for Windows, Mac and Linux (called BEetle until 2.1; this repository keeps that name). **Tested and validated on real Jibo robots:** its conversion and USB tools have been run end to end on real robots, not just in the automated tests below. It finds Jibo on your network and opens BEacon, his control panel, in the 5x1 look, with BEep's tabs down the side. It can also turn a modded Jibo into a 5x1 Jibo.
 
 - Finds every Jibo with BEacon on your network by itself, and remembers them.
 - With one robot, it opens straight into BEacon.
