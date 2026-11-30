@@ -70,7 +70,10 @@ function run(host, options, output) {
             });
         });
         conn.on('keyboard-interactive', (name, instructions, lang, prompts, reply) => reply(prompts.map(() => options.password || PASSWORD)));
-        conn.on('error', error => lost(error.message));
+        conn.on('error', error => lost(error.code === 'EHOSTUNREACH' && process.platform === 'darwin'
+            // macOS blocks LAN connections from apps without Local Network permission, even when Terminal works.
+            ? error.message + '. On a Mac, turn on BEep in System Settings > Privacy & Security > Local Network'
+            : error.message));
         conn.on('close', () => lost('the connection closed'));
         conn.connect({
             host: host, port: options.port || 22, username: 'root', password: options.password || PASSWORD, tryKeyboard: true,

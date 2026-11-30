@@ -132,7 +132,9 @@ jobs:
             Windows) dist/win-unpacked/resources/dfu-x64/beep-dfu.exe self-check ;;
             macOS) cd "$RUNNER_TEMP" && ditto -x -k "$GITHUB_WORKSPACE"/dist/*.zip . && \
                    BEep.app/Contents/Resources/dfu-arm64/beep-dfu self-check && \
-                   file BEep.app/Contents/Resources/dfu-x64/beep-dfu | grep -q x86_64 ;;
+                   file BEep.app/Contents/Resources/dfu-x64/beep-dfu | grep -q x86_64 && \
+                   codesign --verify --deep --strict BEep.app && \
+                   plutil -p BEep.app/Contents/Info.plist | grep -q NSLocalNetworkUsageDescription ;;
           esac
       - uses: actions/upload-artifact@v4
         with:
