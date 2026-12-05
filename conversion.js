@@ -77,7 +77,9 @@ function run(host, options, output) {
         conn.on('close', () => lost('the connection closed'));
         conn.connect({
             host: host, port: options.port || 22, username: 'root', password: options.password || PASSWORD, tryKeyboard: true,
-            readyTimeout: 15000, keepaliveInterval: 15000,
+            // Some Jibos take longer than 15 s to log in; the steps below show where a failed login stopped.
+            readyTimeout: 60000, keepaliveInterval: 15000,
+            debug: m => { if (!ready && /Trying|Socket connected|Remote ident|Handshake completed|USERAUTH_(SUCCESS|FAILURE)|auth failed/.test(m)) output('ssh: ' + m); },
             hostVerifier: () => true // a freshly modded Jibo has a host key we can't know in advance
         });
     });
