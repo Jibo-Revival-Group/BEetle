@@ -78,7 +78,7 @@ jobs:
             CFLAGS="-O2 -include io.h" PKG_CONFIG=/usr/bin/false
           make -j4
           out=$(cygpath -u "$GITHUB_WORKSPACE")/e2fs && mkdir -p "$out"
-          cp debugfs/debugfs.exe e2fsck/e2fsck.exe "$out/"
+          cp debugfs/debugfs.exe e2fsck/e2fsck.exe resize/resize2fs.exe "$out/"
           "$out/debugfs.exe" -V
       - if: runner.os == 'Windows'
         run: python build/dfu.py windows-runtime windows-tools

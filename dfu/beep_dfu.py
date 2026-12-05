@@ -7,6 +7,9 @@ run as a separate program so the app itself never needs administrator rights.
   beep_dfu.py backup          RCM -> DFU if needed, then back up every partition to ~/Jibo-Backups.
   beep_dfu.py wifi            RCM -> DFU if needed, then save a Wi-Fi network like the toolkit's Configure Wi-Fi.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
+  beep_dfu.py install-5x1     Back up var and /opt, then flash 5x1 (both system slots, /usr/local, /opt, fresh var
+                              with his calibration), keeping his Wi-Fi, loop, memories and photos.
+                              Reads {"url", "sha256"} of the 5x1 image on stdin.
   beep_dfu.py usb-helper      Windows: install the UsbDk driver (Windows asks for permission).
   beep_dfu.py self-check      CI: every bundled tool runs and the toolkit loads.
 
@@ -18,6 +21,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent / "toolkit")
@@ -134,13 +138,155 @@ def backup(api):
     return {"status": result["status"], "folder": str(Path(result["manifest"]).parent)}
 
 
+USER_DATA = ("/jibo/Knowledge", "/jibo/Photos", "/jibo/Recordings")  # his loop, memories, photos (on /opt)
+
+
+def fetch_package(request):
+    """The 5x1 flash package (~900 MB), downloaded once into Jibo-Backups and checked against its SHA-256."""
+    import hashlib
+    import urllib.request
+    import jibo_dfu as api
+    url, sha = str(request.get("url") or ""), str(request.get("sha256") or "").lower()
+    if not url.startswith("https://") or len(sha) != 64:
+        raise RuntimeError("BEep doesn't know where the 5x1 image is. Update BEep and try again.")
+    folder = api.BACKUP_ROOT / "5x1-images"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / url.rsplit("/", 1)[-1]
+
+    def digest(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest()
+    if target.is_file() and digest(target) == sha:
+        return target
+    partial = target.with_name(target.name + ".part")
+    with urllib.request.urlopen(url, timeout=60) as response, open(partial, "wb") as out:
+        total, done, shown = int(response.headers.get("Content-Length") or 0), 0, -1
+        for block in iter(lambda: response.read(1 << 20), b""):
+            out.write(block)
+            done += len(block)
+            if total and done * 20 // total != shown:
+                shown = done * 20 // total
+                print("Downloading 5x1: {}%".format(shown * 5), flush=True)
+    if digest(partial) != sha:
+        partial.unlink()
+        raise RuntimeError("The 5x1 image didn't download correctly. Check your internet and try again.")
+    partial.replace(target)
+    return target
+
+
+def _tool(name):
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError("BEep is missing its " + name + " tool. Reinstall BEep and try again.")
+    return found
+
+
+def _debugfs_script(image, lines):
+    """Run many debugfs commands in one go (one process for thousands of files)."""
+    import jibo_images as images
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        run = subprocess.run([_tool("debugfs"), "-w", "-f", images._host_path(f.name), images._host_path(image)],
+                             capture_output=True, text=True, timeout=3600)
+    finally:
+        os.unlink(f.name)
+    if run.returncode:
+        raise RuntimeError("Couldn't edit the 5x1 image: " + (run.stderr or run.stdout)[-400:])
+
+
+def _quoted(path):
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def carry_over(old_var, old_skills, images_dir, work):
+    """Put this Jibo's Wi-Fi (var) and his loop, memories and photos (/opt) into the 5x1 images before flashing."""
+    import jibo_images as images
+    images_dir, work = Path(images_dir), Path(work)
+    wifi = images._extract(old_var, "/etc/wpa_supplicant.conf", work / "wpa_supplicant.conf", optional=True)
+    if wifi:
+        images._put_factory_file(images_dir / "var.ext4", "/etc/wpa_supplicant.conf", wifi, work, 0o600)
+        print("Kept his Wi-Fi networks.", flush=True)
+    dump = work / "opt"
+    dump.mkdir()
+    for path in USER_DATA:
+        images._run_debugfs(old_skills, "rdump " + path + " " + images._debugfs_arg(dump), allow_missing=True)
+    entries = [(Path(root), dirs, files) for root, dirs, files in os.walk(dump)]
+    size = sum((root / name).stat().st_size for root, _, files in entries for name in files if not (root / name).is_symlink())
+    count = sum(len(dirs) + len(files) for _, dirs, files in entries)
+    if not count:
+        return {"wifi": bool(wifi), "files": 0}
+    print("Keeping his memories and photos ({} files, {:.0f} MB)…".format(count, size / 1e6), flush=True)
+    skills = images_dir / "skills.ext4"
+    # The 5x1 image has one inode per 4 KiB, so 5 KiB per file covers its inode as well as small files.
+    blocks = skills.stat().st_size // 1024 + int(size * 1.15 / 1024) + count * 5 + 16384
+    blocks = -(-blocks // 8192) * 8192  # whole 8 MiB, so the DFU write stays in whole sectors
+    with open(skills, "r+b") as f:
+        f.truncate(blocks * 1024)
+    grow = subprocess.run([_tool("resize2fs"), "-f", images._host_path(skills), str(blocks)],
+                          capture_output=True, text=True, timeout=1800)
+    if grow.returncode:
+        raise RuntimeError("Couldn't make room in the 5x1 image: " + (grow.stderr or grow.stdout)[-400:])
+    lines = []
+    for root, dirs, files in entries:
+        inside = "/jibo/" + root.relative_to(dump).as_posix() if root != dump else "/jibo"
+        for name in dirs:
+            target = inside + "/" + name
+            lines += ["mkdir " + _quoted(target), "sif " + _quoted(target) + " mode 040777"]
+        for name in files:
+            source, target = root / name, inside + "/" + name
+            lines.append("rm " + _quoted(target))  # his copy wins over the image's (missing is fine)
+            if source.is_symlink():
+                lines.append("symlink " + _quoted(target) + " " + _quoted(os.readlink(source)))
+                continue
+            lines += ["write " + images._debugfs_arg(source) + " " + _quoted(target),
+                      "sif " + _quoted(target) + " mode 0100777"]  # like PM's chmod -R 777 /opt/jibo
+    _debugfs_script(skills, lines)
+    images._check_ext4(skills)
+    return {"wifi": bool(wifi), "files": count, "bytes": size}
+
+
+def install_5x1(api, request):
+    """Full flash of 5x1 (both system slots, /usr/local, /opt and a fresh var with his calibration), keeping
+    his Wi-Fi, loop, memories and photos. Var and /opt are backed up to Jibo-Backups first."""
+    import lzma  # noqa: F401  (tarfile loads it lazily; importing it here makes PyInstaller bundle it)
+    import tarfile
+    package = fetch_package(request)
+    port = robot(api)
+    print("Backing up Jibo first (his settings and /opt)…", flush=True)
+    saved = api.backup_partitions(("var", "skills"), port)
+    if saved.get("status") != "backup complete":
+        raise RuntimeError("The backup did not finish: " + str(saved.get("message") or saved.get("status")))
+    parts = {p["name"]: p["image"] for p in saved["partitions"]}
+    work = Path(tempfile.mkdtemp(prefix="5x1-flash-", dir=str(api.BACKUP_ROOT)))
+    try:
+        print("Unpacking 5x1…", flush=True)
+        with tarfile.open(package) as archive:
+            members = [m for m in archive.getmembers()
+                       if m.isfile() and m.name.startswith("flash_jibo/output/images/") and m.name.endswith(".ext4")]
+            archive.extractall(work, members=members, filter="data")
+        images_dir = work / "flash_jibo/output/images"
+        (work / "edit").mkdir()
+        kept = carry_over(parts["var"], parts["skills"], images_dir, work / "edit")
+        result = api.flash_update(str(work), var_policy="keep-calibration", port=port, confirmation=lambda plan: True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not str(result.get("status")).startswith(("transferred", "verified")):
+        raise RuntimeError("5x1 was not installed: " + str(result.get("status")))
+    return {"status": result["status"], "kept": kept, "folder": str(Path(saved["manifest"]).parent)}
+
+
 def self_check(api):
     report = {}
     for name, args in (("dfu-util", ("--version",)), ("shofel2_t124", ("--dfu-stage-capability",)),
-                       ("debugfs", ("-V",)), ("e2fsck", ("-V",))):
+                       ("debugfs", ("-V",)), ("e2fsck", ("-V",)), ("resize2fs", ())):
         run = subprocess.run([str(HERE / "tools" / (name + EXE)), *args], capture_output=True, text=True, timeout=30)
         output = (run.stdout + run.stderr).strip()
-        if run.returncode or (name == "shofel2_t124" and output != "dfu-stage-launch=1"):
+        if (run.returncode and name != "resize2fs") or (name == "shofel2_t124" and output != "dfu-stage-launch=1") \
+                or (name == "resize2fs" and not output.startswith("resize2fs 1.")):  # no arguments: version + usage, exit 1
             raise RuntimeError(name + " failed: " + output)
         report[name] = output.splitlines()[0]
     import ctypes
@@ -184,13 +330,15 @@ def main(argv):
             needed = usb_helper_needed()
             import jibo_dfu as api
             result = {"robots": [] if needed else api.devices(), "usb_helper_needed": needed}
-        elif command in ("int-developer", "backup", "wifi", "self-check"):
+        elif command in ("int-developer", "backup", "wifi", "install-5x1", "self-check"):
             if usb_helper_needed() and command != "self-check":
                 raise RuntimeError("Install the USB driver first.")
             import jibo_dfu as api
             api.calibration_service.CALIBRATION_SHARING_AVAILABLE = False  # BEep never shares robot data
             if command == "wifi":
                 result = wifi(api, json.loads(sys.stdin.readline() or "{}"))
+            elif command == "install-5x1":
+                result = install_5x1(api, json.loads(sys.stdin.readline() or "{}"))
             else:
                 result = {"int-developer": int_developer, "backup": backup, "self-check": self_check}[command](api)
         else:
