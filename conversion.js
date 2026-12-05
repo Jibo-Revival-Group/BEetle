@@ -45,8 +45,7 @@ function run(host, options, output) {
         const lost = error => {
             // PM ends by rebooting Jibo, which drops the connection.
             if (result && (result.kind === 'converted' || result.kind === 'updating')) return finish(result);
-            // Jibo's firewall rejects SSH outside int-developer mode; Windows reports that as a timeout, not a refusal.
-            if (!ready && /ETIMEDOUT|ECONNREFUSED|waiting for handshake/.test(error)) return finish(failed("Jibo's firewall blocked SSH at " + host + ", so he isn't in int-developer mode (developer and normal modes block it). Use Enter int-developer under the USB tools, restart him, then Convert again (" + error + ').'));
+            if (!ready && /ETIMEDOUT|waiting for handshake/.test(error)) return finish(failed('Jibo at ' + host + " didn't answer on SSH (port 22). If he shows the green checkmark, open http://" + host + ':10004 in your browser: if that page loads, his SSH is blocked; if it doesn\'t, this computer can\'t reach him (' + error + ').'));
             if (!ready) return finish(failed("Couldn't log in to " + host + ' over SSH. Check the address and that Jibo has been modded (' + error + ').'));
             finish(failed('Lost the connection to Jibo before the 5x1 script finished. Open this again to keep following it (' + error + ').'));
         };

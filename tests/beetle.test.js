@@ -107,5 +107,5 @@ test('conversion: wrong password and no server fail with a clear message', async
     let r = await conversion.run('127.0.0.1', { port: jibo.port, password: 'nope', pm: 'true' }, () => {});
     assert.strictEqual(r.kind, 'failed'); assert.ok(/Couldn't log in/.test(r.message), r.message);
     r = await conversion.run('127.0.0.1', { port: 1, pm: 'true' }, () => {});
-    assert.ok(/int-developer/.test(r.message), r.message);
+    assert.ok(/Couldn't log in/.test(r.message), r.message);
 });
