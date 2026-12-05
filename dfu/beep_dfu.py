@@ -144,7 +144,9 @@ USER_DATA = ("/jibo/Knowledge", "/jibo/Photos", "/jibo/Recordings")  # his loop,
 def fetch_package(request):
     """The 5x1 flash package (~900 MB), downloaded once into Jibo-Backups and checked against its SHA-256."""
     import hashlib
+    import ssl
     import urllib.request
+    import certifi  # the frozen helper has no system CA store on Windows/macOS; without this every https download fails
     import jibo_dfu as api
     url, sha = str(request.get("url") or ""), str(request.get("sha256") or "").lower()
     if not url.startswith("https://") or len(sha) != 64:
@@ -162,7 +164,7 @@ def fetch_package(request):
     if target.is_file() and digest(target) == sha:
         return target
     partial = target.with_name(target.name + ".part")
-    with urllib.request.urlopen(url, timeout=60) as response, open(partial, "wb") as out:
+    with urllib.request.urlopen(url, timeout=60, context=ssl.create_default_context(cafile=certifi.where())) as response, open(partial, "wb") as out:
         total, done, shown = int(response.headers.get("Content-Length") or 0), 0, -1
         for block in iter(lambda: response.read(1 << 20), b""):
             out.write(block)
