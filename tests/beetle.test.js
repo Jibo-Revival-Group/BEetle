@@ -27,6 +27,17 @@ test('probe accepts only BEacon and prefers its IPv4 address', async t => {
     assert.strictEqual(await finder.probe('127.0.0.9', 300), null, 'nothing listening');
 });
 
+test('probeStock finds any Jibo by his stock error service page', async t => {
+    let page = '<html><head><title>error service</title></head></html>';
+    const server = http.createServer((req, res) => res.end(page));
+    await new Promise((ok, fail) => server.once('error', fail).listen(10004, '127.0.0.1', ok)).catch(e => t.skip('port 10004 busy: ' + e.code));
+    if (!server.listening) return;
+    t.after(() => server.close());
+    assert.deepStrictEqual(await finder.probeStock('127.0.0.1'), { host: '127.0.0.1' });
+    page = '<title>router</title>';
+    assert.strictEqual(await finder.probeStock('127.0.0.1'), null);
+});
+
 test('neighbours: the /24 around each real IPv4 address, minus our own', () => {
     const hosts = finder.neighbours({
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
@@ -107,5 +118,5 @@ test('conversion: wrong password and no server fail with a clear message', async
     let r = await conversion.run('127.0.0.1', { port: jibo.port, password: 'nope', pm: 'true' }, () => {});
     assert.strictEqual(r.kind, 'failed'); assert.ok(/Couldn't log in/.test(r.message), r.message);
     r = await conversion.run('127.0.0.1', { port: 1, pm: 'true' }, () => {});
-    assert.ok(/Couldn't log in/.test(r.message), r.message);
+    assert.ok(/SSH turned off/.test(r.message), r.message);
 });

@@ -98,10 +98,21 @@ function openTool(name) {
     form.querySelectorAll('[data-password]').forEach(el => { el.hidden = name !== 'wifi' || !passwordShown(); });
     toolLog.textContent = ''; toolLog.hidden = true; showBackup.hidden = true;
     say(tool.usb ? usbState.textContent : '', tool.usb ? usbState.className.replace('usb-state', '').trim() : 'muted');
-    if (name === 'convert' && !$('host').value) beetle.robots().then(robots => { if (robots.length === 1) $('host').value = robots[0].host; });
+    if (name === 'convert' && !$('host').value) findJibos();
     $('password').value = $('password2').value = '';
     dialog.showModal();
     (form.querySelector('[data-for]:not([hidden]) input:not([type=radio])') || go).focus(); // not the RCM help link
+}
+
+// Convert: look for Jibos (modded or not) on this computer's network and fill in the address when there's one.
+function findJibos() {
+    say('Looking for Jibo on your network…');
+    beetle.findJibos().then(hosts => {
+        if (current !== 'convert' || running || $('host').value) return;
+        if (hosts.length === 1) { $('host').value = hosts[0]; say('Found Jibo at ' + hosts[0] + '.', 'ok'); }
+        else if (hosts.length) say('Found more than one Jibo: ' + hosts.join(', ') + '. Enter the one to convert (Settings › Wi-Fi on his screen shows his address).');
+        else say("No Jibo found on this computer's network. Check that they're on the same Wi-Fi (not a guest network), or enter his IP address (Settings › Wi-Fi on his screen).", 'red');
+    });
 }
 
 document.querySelectorAll('[data-tool]').forEach(button => button.addEventListener('click', () => openTool(button.dataset.tool)));
