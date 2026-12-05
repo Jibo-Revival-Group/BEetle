@@ -29,20 +29,6 @@ function probe(host, timeout) {
     });
 }
 
-// Any Jibo, 5x1 or not (for Convert): the stock error service page jibo-ssm serves on 10004 in every mode.
-function probeStock(host, timeout) {
-    return new Promise(resolve => {
-        const req = http.get({ host: host, port: 10004, path: '/', timeout: timeout || 4000 }, res => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', d => { if (body.length < 65536) body += d; });
-            res.on('end', () => resolve(body.indexOf('<title>error service</title>') >= 0 ? { host: host } : null));
-        });
-        req.on('timeout', () => req.destroy());
-        req.on('error', () => resolve(null));
-    });
-}
-
 // Every other address in this computer's own /24 networks.
 // shortcut: only the /24 around each address, even on bigger networks; add by IP covers the rest.
 function neighbours(interfaces) {
@@ -61,7 +47,7 @@ async function scan(found, options) {
     const queue = neighbours(options.interfaces || os.networkInterfaces()), width = options.width || 48;
     const worker = async () => {
         while (queue.length) {
-            const robot = await (options.probe || probe)(queue.shift(), options.timeout || 1500);
+            const robot = await probe(queue.shift(), options.timeout || 1500);
             if (robot) found(robot);
         }
     };
@@ -90,4 +76,4 @@ class Store {
     }
 }
 
-module.exports = { probe: probe, probeStock: probeStock, neighbours: neighbours, scan: scan, Store: Store, PORT: PORT };
+module.exports = { probe: probe, neighbours: neighbours, scan: scan, Store: Store, PORT: PORT };

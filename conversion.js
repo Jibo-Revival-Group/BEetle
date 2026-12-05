@@ -45,8 +45,6 @@ function run(host, options, output) {
         const lost = error => {
             // PM ends by rebooting Jibo, which drops the connection.
             if (result && (result.kind === 'converted' || result.kind === 'updating')) return finish(result);
-            if (!ready && /handshake|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH/.test(error)) return finish(failed('Nothing answered at ' + host + '. Check the IP address on Jibo\'s screen (Settings › Wi-Fi) and that this computer is on the same network as Jibo, not a guest Wi-Fi (' + error + ').'));
-            if (!ready && /ECONNREFUSED/.test(error)) return finish(failed('Jibo at ' + host + " has SSH turned off, so he hasn't been modded yet. Use Enter int-developer over USB first (" + error + ').'));
             if (!ready) return finish(failed("Couldn't log in to " + host + ' over SSH. Check the address and that Jibo has been modded (' + error + ').'));
             finish(failed('Lost the connection to Jibo before the 5x1 script finished. Open this again to keep following it (' + error + ').'));
         };

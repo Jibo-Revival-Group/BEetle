@@ -62,11 +62,6 @@ ipcMain.on('scripts', e => { e.returnValue = SCRIPTS; });
 ipcMain.handle('robots', () => store.robots);
 ipcMain.handle('rescan', () => { rescan(); return true; });
 ipcMain.handle('check', (e, host) => finder.probe(String(host).trim()).then(remember));
-ipcMain.handle('find-jibos', async () => {
-    const hosts = [];
-    await finder.scan(robot => hosts.push(robot.host), { probe: finder.probeStock }).catch(() => {});
-    return hosts.sort();
-});
 ipcMain.handle('forget', (e, name) => { store.forget(name); changed(); });
 ipcMain.handle('open-external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
 ipcMain.handle('convert', async (e, host) => {
