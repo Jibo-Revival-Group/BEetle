@@ -60,6 +60,13 @@ const TOOLS = {
         text: 'Installs 5x1 (BEam and BEnch) on a Jibo that has already been modded, over your network, then restarts him. Keep BEep open; it takes several minutes.',
         busy: 'Working on Jibo… keep BEep open.'
     },
+    'install-5x1': {
+        title: 'Install 5x1 over USB', go: 'Install 5x1', usb: true,
+        text: "Puts 5x1 on Jibo over the USB cable, with no network setup. BEep backs up his settings and /opt to Jibo-Backups first, then flashes 5x1 and keeps his calibration, Wi-Fi, loop, memories and photos. Jibo must be in RCM mode on USB. It downloads about 900 MB and takes up to an hour.",
+        busy: 'Installing 5x1… keep Jibo plugged in and BEep open.',
+        done: result => 'Installed 5x1' + (result.kept && result.kept.files ? ' and kept his memories and photos' : '') +
+            '. He restarts by himself and finishes setting up on his screen. Backup saved to ' + result.folder + '.'
+    },
     backup: {
         title: 'Back up eMMC', go: 'Back up', usb: true,
         text: "Saves every partition of Jibo's eMMC to the Jibo-Backups folder in your home folder. Jibo must be in RCM mode on USB. It takes a while.",

@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m pip install pyinstaller==6.16.0 certifi
       - run: python build/dfu.py toolkit
       - if: runner.os == 'Windows'
         uses: actions/download-artifact@v4
@@ -78,7 +78,7 @@ jobs:
             CFLAGS="-O2 -include io.h" PKG_CONFIG=/usr/bin/false
           make -j4
           out=$(cygpath -u "$GITHUB_WORKSPACE")/e2fs && mkdir -p "$out"
-          cp debugfs/debugfs.exe e2fsck/e2fsck.exe "$out/"
+          cp debugfs/debugfs.exe e2fsck/e2fsck.exe resize/resize2fs.exe "$out/"
           "$out/debugfs.exe" -V
       - if: runner.os == 'Windows'
         run: python build/dfu.py windows-runtime windows-tools
@@ -124,6 +124,7 @@ jobs:
       - run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_FOR_PULL_REQUEST: 'true'  # electron-builder skips the ad-hoc Mac signature on PR builds otherwise
       - name: The packaged app carries a working USB helper
         shell: bash
         run: |

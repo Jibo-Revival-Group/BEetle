@@ -112,15 +112,20 @@ function usb(action, onLine, input) {
         });
     });
 }
+// The 5x1 full-flash image (a prerelease on this repo, so the updater never offers it as BEep).
+const FLASH_IMAGE = {
+    url: 'https://github.com/Jibo-Revival-Group/BEetle/releases/download/flash-5x1-20261205/5x1-flash-20261205.tar.xz',
+    sha256: '1c74e0b40055ffe5ee8c99d89a81667a5e9a0b8d3a520fbb85f8c101085eba81'
+};
 ipcMain.handle('usb-status', () => usbBusy ? { busy: true } : usb('status'));
 ipcMain.handle('usb-run', async (e, action, input) => {
-    if (!['int-developer', 'backup', 'wifi', 'usb-helper'].includes(action)) return { ok: false, error: 'Unknown USB step.' };
+    if (!['int-developer', 'backup', 'wifi', 'install-5x1', 'usb-helper'].includes(action)) return { ok: false, error: 'Unknown USB step.' };
     if (usbBusy) return { ok: false, error: 'Another USB step is still running.' };
     usbBusy = true;
     const blocker = powerSaveBlocker.start('prevent-app-suspension');
     try {
         const wifi = action === 'wifi' && input ? { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) } : null;
-        const result = await usb(action, line => send('usb-line', line), wifi);
+        const result = await usb(action, line => send('usb-line', line), action === 'install-5x1' ? FLASH_IMAGE : wifi);
         if (result.ok && result.folder) backupFolder = result.folder;
         return result;
     } finally { usbBusy = false; powerSaveBlocker.stop(blocker); }
