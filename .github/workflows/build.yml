@@ -124,6 +124,7 @@ jobs:
       - run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_FOR_PULL_REQUEST: 'true'  # electron-builder skips the ad-hoc Mac signature on PR builds otherwise
       - name: The packaged app carries a working USB helper
         shell: bash
         run: |
