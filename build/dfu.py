@@ -107,7 +107,7 @@ def tools():
         run("make", "install", cwd=folder, env=env)
     (DFU / "tools").mkdir(exist_ok=True)
     (DFU / "lib").mkdir(exist_ok=True)
-    for name in ("dfu-util", "debugfs", "e2fsck", "resize2fs"):  # image edits (Wi-Fi screen, Install 5x1)
+    for name in ("dfu-util", "debugfs", "e2fsck", "resize2fs", "dumpe2fs"):  # image edits (Wi-Fi screen, Install 5x1)
         found = next(p for p in (prefix / "bin" / name, prefix / "sbin" / name) if p.is_file())
         shutil.copy2(found, DFU / "tools" / name)
     shutil.copy2(prefix / "lib" / LIBUSB, DFU / "lib" / LIBUSB)
@@ -140,7 +140,7 @@ def windows_runtime(windows_tools_dir):
     # e2fsprogs 1.47.1 built under Cygwin by CI (Cygwin's own package is older, and its debugfs
     # `write` can't take a path inside the image, which the toolkit relies on).
     cygwin = Path(os.environ.get("CYGWIN_ROOT", r"C:\cygwin"))
-    for name in ("debugfs.exe", "e2fsck.exe", "resize2fs.exe"):
+    for name in ("debugfs.exe", "e2fsck.exe", "resize2fs.exe", "dumpe2fs.exe"):
         exe = ROOT / "e2fs" / name
         shutil.copy2(exe, DFU / "tools")
         listing = subprocess.check_output([str(cygwin / "bin/cygcheck.exe"), str(exe)], text=True)

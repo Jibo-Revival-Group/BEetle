@@ -256,6 +256,8 @@ def install_5x1(api, request):
     his Wi-Fi, loop, memories and photos. Var and /opt are backed up to Jibo-Backups first."""
     import lzma  # noqa: F401  (tarfile loads it lazily; importing it here makes PyInstaller bundle it)
     import tarfile
+    if not (HERE / "tools" / ("dumpe2fs" + EXE)).is_file():
+        raise RuntimeError("BEep is missing its bundled dumpe2fs tool for checking the 5x1 image.")
     package = fetch_package(request)
     port = robot(api)
     print("Backing up Jibo first (his settings and /opt)…", flush=True)
@@ -284,7 +286,8 @@ def install_5x1(api, request):
 def self_check(api):
     report = {}
     for name, args in (("dfu-util", ("--version",)), ("shofel2_t124", ("--dfu-stage-capability",)),
-                       ("debugfs", ("-V",)), ("e2fsck", ("-V",)), ("resize2fs", ())):
+                       ("debugfs", ("-V",)), ("e2fsck", ("-V",)), ("resize2fs", ()),
+                       ("dumpe2fs", ("-V",))):
         run = subprocess.run([str(HERE / "tools" / (name + EXE)), *args], capture_output=True, text=True, timeout=30)
         output = (run.stdout + run.stderr).strip()
         if (run.returncode and name != "resize2fs") or (name == "shofel2_t124" and output != "dfu-stage-launch=1") \
