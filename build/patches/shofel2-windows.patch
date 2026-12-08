@@ -19,10 +19,10 @@ index 41fcfca..77fce63 100644
  static libusb_device_handle *usb_handle_at( int usb ) {
 diff --git a/include/win_compat.h b/include/win_compat.h
 new file mode 100644
-index 0000000..9afe6db
+index 0000000..e010e5f
 --- /dev/null
 +++ b/include/win_compat.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,23 @@
 +/* Windows (MinGW) stand-ins for the few POSIX calls ShofEL uses. Force-included on Windows only. */
 +#ifndef WIN_COMPAT_H
 +#define WIN_COMPAT_H
@@ -30,6 +30,15 @@ index 0000000..9afe6db
 +#include <io.h>
 +#include <sys/stat.h>
 +#include <windows.h>
++#include <fcntl.h>
++/* Every file ShofEL opens is binary (loader, payloads, eMMC dumps). Text mode would stop reads at the first
++ * 0x1A byte and turn \n into \r\n on writes; MinGW-w64's binmode.o no longer changes the default. */
++#undef O_RDONLY
++#undef O_WRONLY
++#undef O_RDWR
++#define O_RDONLY ( _O_RDONLY | _O_BINARY )
++#define O_WRONLY ( _O_WRONLY | _O_BINARY )
++#define O_RDWR ( _O_RDWR | _O_BINARY )
 +#define lstat stat
 +#define fsync _commit
 +static inline int link( const char *existing, const char *created ) {
