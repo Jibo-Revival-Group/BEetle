@@ -13,5 +13,5 @@ export BEETLE_CHECK_SSH_PORT=2222 BEETLE_CHECK_PM='echo Installing 5x1; echo Reb
 OUT=$(timeout 120 npx electron . --check --no-sandbox --user-data-dir="$RUN/profile" 2>&1 || true)
 echo "$OUT" | grep BEETLE_CHECK || { echo "$OUT" | tail -40; exit 1; }
 echo "$OUT" | grep -q '"ok":true'
-echo "$OUT" | grep BEETLE_CHECK | grep -q 'rgb(17, 21, 19)' # BEep's backdrop #111513
+echo "$OUT" | grep BEETLE_CHECK | grep -q 'rgb(11, 31, 43)' # BEep's backdrop #0b1f2b
 echo "app check passed"

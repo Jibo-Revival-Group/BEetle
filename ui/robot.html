@@ -14,7 +14,7 @@
         .who b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .who small { color: var(--muted); font-size: 12px; }
         .tabs { position: relative; display: flex; flex-direction: column; gap: 2px; }
-        .bubble { position: absolute; left: 0; right: 0; height: 44px; border-radius: 999px; background: rgba(41,215,128,.24); transition: transform .32s cubic-bezier(.34,1.4,.64,1); pointer-events: none; }
+        .bubble { position: absolute; left: 0; right: 0; height: 44px; border-radius: 999px; background: rgba(44,199,242,.24); transition: transform .32s cubic-bezier(.34,1.4,.64,1); pointer-events: none; }
         .tab { position: relative; display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: none; color: var(--text); font-size: 14px; text-align: left; }
         .tab:hover { background: rgba(255,255,255,.05); }
         .tab svg { width: 22px; height: 22px; fill: currentColor; flex: none; }
@@ -34,7 +34,7 @@
 </head>
 <body>
 <nav class="glass">
-    <div class="who"><svg viewBox="0 0 500 500" aria-hidden="true"><path class="logo" fill="#01BC61" d="M 321.71 316 A 133.48 136.03 0 1 0 179.78 316 C 163 339 155.5 371 155.5 396 C 155.5 422 165 435 185 435 H 317 C 337 435 345.5 422 345.5 396 C 345.5 371 337 339 321.71 316 Z M 349.4 190.97 A 99.93 96.86 0 1 0 149.54 190.97 A 99.93 96.86 0 1 0 349.4 190.97 Z"/><path fill="#0AB763" d="M 250 118 L 267 155 L 305 172.5 L 267 190 L 250 227 L 233 190 L 195 172.5 L 233 155 Z"/></svg>
+    <div class="who"><svg viewBox="0 0 500 500" aria-hidden="true"><path class="logo" fill="#2CC7F2" d="M 321.71 316 A 133.48 136.03 0 1 0 179.78 316 C 163 339 155.5 371 155.5 396 C 155.5 422 165 435 185 435 H 317 C 337 435 345.5 422 345.5 396 C 345.5 371 337 339 321.71 316 Z M 349.4 190.97 A 99.93 96.86 0 1 0 149.54 190.97 A 99.93 96.86 0 1 0 349.4 190.97 Z"/><path fill="#2CC7F2" d="M 250 118 L 267 155 L 305 172.5 L 267 190 L 250 227 L 233 190 L 195 172.5 L 233 155 Z"/></svg>
         <span><b id="name"></b><small id="host"></small></span></div>
     <div class="tabs" id="tabs"><div class="bubble" id="bubble" hidden></div></div>
     <button class="tab back" id="back"><svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>All robots</button>

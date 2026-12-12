@@ -12,7 +12,7 @@
         h1 { margin: 6px 0 2px; font-size: 34px; }
         h2 { font-size: 18px; margin: 30px 4px 10px; }
         .card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 22px; margin-top: 10px; width: 100%; text-align: left; color: var(--text); }
-        .card:hover { border-color: rgba(41,215,128,.5); }
+        .card:hover { border-color: rgba(44,199,242,.5); }
         .card svg { width: 34px; height: 34px; flex: none; }
         .card .t { flex: 1; min-width: 0; }
         .card b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -27,7 +27,7 @@
         .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
         .tools .wide { grid-column: 1 / -1; height: 54px; font-size: 17px; }
         .tools .tool { color: var(--text); border-radius: 18px; padding: 14px 10px; font-weight: 600; }
-        .tools .tool:hover { border-color: rgba(41,215,128,.5); }
+        .tools .tool:hover { border-color: rgba(44,199,242,.5); }
         .usb-state { font-size: 13px; margin: 10px 6px 0; }
         #usbDriver { margin-top: 10px; }
         dialog { width: min(720px, calc(100vw - 48px)); max-height: calc(100vh - 48px); border-radius: 24px; color: var(--text); padding: 22px 24px; overflow: auto; }
@@ -38,14 +38,14 @@
         #toolForm .field input { flex: 1; height: 44px; font-size: 15px; }
         .choice { display: flex; gap: 18px; margin: 4px 4px 12px; font-size: 14px; }
         .rcm { font-size: 13px; color: var(--muted); margin: 4px 2px 12px; }
-        .rcm summary { cursor: pointer; color: #6fe3a6; }
+        .rcm summary { cursor: pointer; color: #2cc7f2; }
         .rcm ol { padding-left: 20px; margin: 8px 0 0; }
         .actions { display: flex; gap: 10px; justify-content: flex-end; }
         .ghost { background: rgba(255,255,255,.08); color: var(--text); border: 1px solid var(--edge); height: 42px; padding: 0 18px; border-radius: 999px; }
         .ghost:disabled { opacity: .5; cursor: default; }
         #toolStatus { margin: 14px 2px 0; font-size: 14px; min-height: 1.2em; }
-        #toolLog { height: 260px; overflow: auto; margin: 12px 0 0; padding: 12px 14px; border-radius: 14px; background: #050806; border: 1px solid var(--edge);
-            color: #c8f7da; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: text; }
+        #toolLog { height: 260px; overflow: auto; margin: 12px 0 0; padding: 12px 14px; border-radius: 14px; background: #061620; border: 1px solid var(--edge);
+            color: #cdeefa; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: text; }
         footer { text-align: center; margin-top: 30px; font-size: 13px; }
         footer button { background: none; border: 0; color: var(--muted); }
     </style>
@@ -53,7 +53,7 @@
 <body>
 <main>
     <div class="brand">
-        <svg viewBox="0 0 500 500" aria-hidden="true"><path class="logo" fill="#01BC61" d="M 321.71 316 A 133.48 136.03 0 1 0 179.78 316 C 163 339 155.5 371 155.5 396 C 155.5 422 165 435 185 435 H 317 C 337 435 345.5 422 345.5 396 C 345.5 371 337 339 321.71 316 Z M 349.4 190.97 A 99.93 96.86 0 1 0 149.54 190.97 A 99.93 96.86 0 1 0 349.4 190.97 Z"/><path fill="#0AB763" d="M 250 118 L 267 155 L 305 172.5 L 267 190 L 250 227 L 233 190 L 195 172.5 L 233 155 Z"/></svg>
+        <svg viewBox="0 0 500 500" aria-hidden="true"><path class="logo" fill="#2CC7F2" d="M 321.71 316 A 133.48 136.03 0 1 0 179.78 316 C 163 339 155.5 371 155.5 396 C 155.5 422 165 435 185 435 H 317 C 337 435 345.5 422 345.5 396 C 345.5 371 337 339 321.71 316 Z M 349.4 190.97 A 99.93 96.86 0 1 0 149.54 190.97 A 99.93 96.86 0 1 0 349.4 190.97 Z"/><path fill="#2CC7F2" d="M 250 118 L 267 155 L 305 172.5 L 267 190 L 250 227 L 233 190 L 195 172.5 L 233 155 Z"/></svg>
         <h1>BEep</h1>
         <div class="muted">Your Jibo, on your computer.</div>
     </div>
