@@ -15,8 +15,8 @@ class FakeToolkit:
             super().__init__(status)
             self.status = status
 
-    def __init__(self, state, root=None, journal=False):
-        self.state, self.calls, self.journal = state, [], journal
+    def __init__(self, state, root=None, rpc_status=None):
+        self.state, self.calls, self.rpc_status = state, [], rpc_status
         self.BACKUP_ROOT = Path(root or tempfile.mkdtemp())
 
     def devices(self):
@@ -73,8 +73,8 @@ class FakeToolkit:
     write_status = "verified"
 
     def set_mode_file_live(self, mode, **kwargs):
-        if self.journal:
-            raise self.FileRpcStatusError(4)
+        if self.rpc_status:
+            raise self.FileRpcStatusError(self.rpc_status)
         self.calls.append(("mode", mode, kwargs["backup"], kwargs["confirmation"]({})))
         return {"status": "verified", "previous_mode": "normal", "operation_directory": self._operation("file-transaction")}
 
@@ -84,8 +84,8 @@ class FakeToolkit:
         return {"status": "verified", "current_mode": "normal", "operation_directory": self._operation("set-mode")}
 
     def configure_wifi_file_live(self, ssid, password, open_network, port, confirmation, guided):
-        if self.journal:
-            raise self.FileRpcStatusError(4)
+        if self.rpc_status:
+            raise self.FileRpcStatusError(self.rpc_status)
         self.calls.append(("wifi-file", ssid, password, open_network, confirmation({})))
         return {"status": "verified", "wifi_server_check_hook_added": True}
 
@@ -142,9 +142,16 @@ class StepsTests(unittest.TestCase):
         self.assertEqual(result, {"status": "verified", "ssid": "Home", "startup_fixed": True})
 
     def test_wifi_falls_back_to_the_whole_var_write_and_open_networks_send_no_password(self):
-        api = FakeToolkit("dfu", journal=True)
-        beep_dfu.wifi(api, {"ssid": "Cafe", "password": "ignored", "open": True})
-        self.assertEqual(api.calls, [("wifi-full", "Cafe", None, True)])
+        for status in (2, 3, 4):  # no Wi-Fi file yet, a layout or a journal the loader can't edit
+            api = FakeToolkit("dfu", rpc_status=status)
+            beep_dfu.wifi(api, {"ssid": "Cafe", "password": "ignored", "open": True})
+            self.assertEqual(api.calls, [("wifi-full", "Cafe", None, True)])
+
+    def test_other_file_request_refusals_are_not_retried_as_a_whole_var_write(self):
+        api = FakeToolkit("dfu", rpc_status=6)
+        with self.assertRaises(api.FileRpcStatusError):
+            beep_dfu.wifi(api, {"ssid": "Cafe", "password": "hunter22", "open": False})
+        self.assertEqual(api.calls, [])
 
     def test_backup_saves_every_partition_without_reentering_dfu(self):
         api = FakeToolkit("dfu")

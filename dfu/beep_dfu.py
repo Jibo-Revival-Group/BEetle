@@ -112,7 +112,7 @@ def wifi(api, request):
         try:
             result = api.configure_wifi_file_live(ssid, password, open_network, port=port, confirmation=yes, guided=True)
         except api.FileRpcStatusError as exc:
-            if exc.status not in (3, 4):
+            if exc.status not in (2, 3, 4):  # 2: no wpa_supplicant.conf yet, which only the whole-var write can create
                 raise
             print("The quick file write can't edit this robot's Wi-Fi files; using the whole-var write "
                   "(it saves a backup of var first).", flush=True)
