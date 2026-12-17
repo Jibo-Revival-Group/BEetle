@@ -135,13 +135,11 @@ form.addEventListener('submit', e => {
     input = null; $('password').value = $('password2').value = '';
     work.then(result => {
         lock(false);
-        if (name === 'convert') convertDone(result);
-        else if (!result.ok) say('⚠ ' + result.error, 'red');
-        else {
-            say('✓ ' + tool.done(result), 'ok'); showBackup.hidden = !result.folder;
-            beetle.usbStatus().then(status => { usbResultFor = JSON.stringify(status.robots || []); });
-        }
-        usbPoll();
+        if (name === 'convert') { convertDone(result); usbPoll(); return; }
+        if (!result.ok) say('⚠ ' + result.error, 'red');
+        else { say('✓ ' + tool.done(result), 'ok'); showBackup.hidden = !result.folder; }
+        // Keep the result (an error too) until Jibo's USB state changes; polling straight away overwrote it.
+        beetle.usbStatus().then(status => { usbResultFor = JSON.stringify(status.robots || []); usbPoll(); });
     });
 });
 
