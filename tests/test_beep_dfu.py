@@ -1,4 +1,6 @@
 """The USB helper's steps against a fake toolkit (no robot needed): python3 -m unittest discover -s tests -p "test_*.py"."""
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -167,6 +169,64 @@ class StepsTests(unittest.TestCase):
         # a stall after a write (its readback) must not claim nothing changed
         self.assertNotIn("Nothing on Jibo", beep_dfu.explain(RuntimeError("DFU_UPLOAD block 0 stalled.")))
         self.assertEqual(beep_dfu.explain(RuntimeError("No Jibo found")), "No Jibo found")
+
+
+TOOLKIT = Path(__file__).resolve().parents[1] / "dfu" / "toolkit"
+
+
+@unittest.skipUnless((TOOLKIT / "jibo_images.py").is_file() and all(map(shutil.which, ("debugfs", "mke2fs", "resize2fs"))),
+                     "needs the copied toolkit and e2fsprogs")
+class CarryOverTest(unittest.TestCase):
+    """Real ext4 images: his Wi-Fi and /opt data land in the 5x1 images, the image grows, e2fsck stays clean."""
+
+    def ext4(self, path, blocks, tree=None):
+        args = ["mke2fs", "-q", "-F", "-t", "ext4", "-O", "none,has_journal,dir_index,extent,uninit_bg", "-b", "1024"]
+        subprocess.run(args + (["-d", str(tree)] if tree else []) + [str(path), str(blocks)], check=True)
+
+    def test_wifi_and_memories_survive_into_the_5x1_images(self):
+        sys.path.insert(0, str(TOOLKIT))
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            old = t / "old"
+            (old / "etc").mkdir(parents=True)
+            (old / "etc/wpa_supplicant.conf").write_text("network={\n ssid=\"Home\"\n}\n")
+            self.ext4(t / "old-var.ext4", 4096, old)
+            opt = t / "opt"
+            (opt / "jibo/Knowledge/loop dir").mkdir(parents=True)
+            (opt / "jibo/Knowledge/loop dir/nodes").write_text("zane\n")
+            (opt / "jibo/Knowledge/beacon").mkdir()
+            (opt / "jibo/Knowledge/beacon/hub.json").write_text("{}")
+            (opt / "jibo/Photos").mkdir()
+            (opt / "jibo/Photos/a.jpg").write_bytes(b"\xff" * 300000)
+            (opt / "jibo/Photos/latest").symlink_to("a.jpg")
+            self.ext4(t / "old-skills.ext4", 8192, opt)
+            new = t / "new"
+            (new / "etc").mkdir(parents=True)
+            (new / "etc/wpa_supplicant.conf").write_text("stock\n")
+            images = t / "images"
+            images.mkdir()
+            self.ext4(images / "var.ext4", 2048, new)
+            five = t / "five"
+            (five / "jibo/Knowledge/beacon").mkdir(parents=True)
+            (five / "jibo/Knowledge/beacon/bbfw-update").write_text("flag\n")
+            self.ext4(images / "skills.ext4", 2048, five)
+            (t / "work").mkdir()
+            kept = beep_dfu.carry_over(t / "old-var.ext4", t / "old-skills.ext4", images, t / "work")
+            self.assertTrue(kept["wifi"])
+            self.assertEqual(kept["files"], 8)
+            self.assertGreater((images / "skills.ext4").stat().st_size, 2048 * 1024)
+            self.assertEqual((images / "skills.ext4").stat().st_size % (8 << 20), 0)
+
+            def cat(image, path):
+                return subprocess.run(["debugfs", "-R", "cat " + path, str(image)], capture_output=True).stdout
+            self.assertIn(b"Home", cat(images / "var.ext4", "/etc/wpa_supplicant.conf"))
+            self.assertEqual(cat(images / "skills.ext4", '"/jibo/Knowledge/loop dir/nodes"'), b"zane\n")
+            self.assertEqual(cat(images / "skills.ext4", "/jibo/Knowledge/beacon/bbfw-update"), b"flag\n")
+            self.assertEqual(len(cat(images / "skills.ext4", "/jibo/Photos/a.jpg")), 300000)
+            link = subprocess.run(["debugfs", "-R", "stat /jibo/Photos/latest", str(images / "skills.ext4")],
+                                  capture_output=True, text=True).stdout
+            self.assertIn("a.jpg", link)
+            subprocess.run(["e2fsck", "-f", "-n", str(images / "skills.ext4")], check=True, capture_output=True)
 
 
 if __name__ == "__main__":
