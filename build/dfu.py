@@ -3,7 +3,7 @@
 Adapted from old BEetle v2's build (tag old-beetle-v2); the toolkit is checked out, not copied.
 
   dfu.py toolkit               clone the toolkit fork at TOOLKIT_COMMIT into dfu/toolkit
-  dfu.py windows-tools OUT     (Linux + MinGW) ShofEL host and dfu-util for Windows
+  dfu.py windows-tools OUT     (Linux + MinGW + arm-none-eabi-gcc) ShofEL host and dfu-util for Windows
   dfu.py tools                 native libusb, dfu-util, debugfs/e2fsck and ShofEL into dfu/toolkit/{tools,lib}
   dfu.py windows-runtime DIR   (Windows) the cross-built tools, CI's Cygwin debugfs/e2fsck, the UsbDk installer
   dfu.py freeze                PyInstaller: dfu/dist/beep-dfu/ (packaged by electron-builder as resources/dfu)
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DFU = ROOT / "dfu" / "toolkit"
 WORK = ROOT / ".build"
 TOOLKIT = "https://github.com/Jibo-Revival-Group/Jibo-DFU-Mod-Toolkit.git"
-TOOLKIT_COMMIT = "f84e7a3299edfeb7008406d495053e5d300f0ac1"
+TOOLKIT_COMMIT = "01f4e1363f4de8900de87923b79164284b156d4f"
 SOURCES = {  # the DFU Mod Toolkit's pinned versions
     "libusb": ("https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2",
                "ffaa41d741a8a3bee244ac8e54a72ea05bf2879663c098c82fc5757853441575"),
@@ -134,7 +134,7 @@ def windows_runtime(windows_tools_dir):
     (DFU / "tools").mkdir(exist_ok=True)
     (DFU / "lib").mkdir(exist_ok=True)
     built = Path(windows_tools_dir)
-    for name in ("shofel2_t124.exe", "intermezzo.bin", "dfu_stage2.bin", "dfu-util.exe"):
+    for name in ("shofel2_t124.exe", "intermezzo.bin", "dfu_stage2.bin", "emmc_server.bin", "dfu-util.exe"):
         shutil.copy2(built / name, DFU / "tools")
     shutil.copy2(built / "libusb-1.0.dll", DFU / "lib")
     # e2fsprogs 1.47.1 built under Cygwin by CI (Cygwin's own package is older, and its debugfs

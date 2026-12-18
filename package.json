@@ -28,6 +28,7 @@
       "finder.js",
       "conversion.js",
       "updater.js",
+      "wifi.js",
       "preload.js",
       "page-preload.js",
       "ui/**",

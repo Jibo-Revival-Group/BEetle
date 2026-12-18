@@ -1,0 +1,66 @@
+'use strict';
+// Mod Jibo's steps and time estimates, kept apart from the page so they run in tests with fakes.
+// Loaded by ui/home.html as a plain script (window.modflow) and by Node tests (module.exports).
+(function (root) {
+    // Partition sizes in bytes: rootfsA + rootfsB + services + var (the toolkit's known sizes), and skills as a
+    // real robot reports it (it can differ a little between robots).
+    const SIZES = { system: 4718592000, skills: 10991139328 };
+    // Estimates, not measurements on this computer: the toolkit README's 500 MiB var read (52 s queued on Linux,
+    // 115 s with dfu-util) and ShofEL emmc_server's own read-speed note for slow mode.
+    const RATES = { linux: 10e6, other: 4.5e6, slow: 1.1e6 };
+
+    function rate(platform, slow) { return slow ? RATES.slow : platform === 'linux' ? RATES.linux : RATES.other; }
+
+    function duration(seconds) {
+        const minutes = Math.max(1, Math.round(seconds / 60));
+        if (minutes < 90) return 'about ' + minutes + (minutes === 1 ? ' minute' : ' minutes');
+        const rounded = Math.round(minutes / 5) * 5, hours = Math.floor(rounded / 60), rest = rounded % 60;
+        return 'about ' + hours + (hours === 1 ? ' hour' : ' hours') + (rest ? ' ' + rest + ' minutes' : '');
+    }
+
+    function estimate(bytes, platform, slow) { return duration(bytes / rate(platform, slow)); }
+
+    // Live estimate from the helper's progress lines ("… | 225.0/500.0 MiB | 9.60 MiB/s | …" every few seconds,
+    // or ShofEL's "Progress: 12.3 / 500.0 MB"). A partition (or skills chunk) is done when the next line starts
+    // over; the rate is everything read so far over the time since the first line.
+    class Progress {
+        constructor(total) { this.total = total; this.finished = 0; this.current = null; this.started = null; }
+        line(text, now) {
+            const m = /([\d.]+)\s*\/\s*([\d.]+)\s*MiB/.exec(text) || /Progress:\s*([\d.]+)\s*\/\s*([\d.]+)\s*MB/.exec(text);
+            if (!m) return false;
+            const done = Number(m[1]) * 1048576, size = Number(m[2]) * 1048576;
+            if (this.started === null) this.started = now;
+            if (this.current && (size !== this.current.size || done < this.current.done)) this.finished += this.current.size;
+            this.current = { done, size };
+            return true;
+        }
+        done() { return this.finished + (this.current ? this.current.done : 0); }
+        left(now) {
+            const seconds = (now - this.started) / 1000, done = this.done();
+            if (this.started === null || seconds < 20 || done <= 0) return null; // too early to tell
+            return Math.max(0, (this.total - done) / (done / seconds));
+        }
+    }
+
+    // A USB step, and if Jibo's fast USB program wouldn't start, the same step in slow mode when the user agrees.
+    async function withSlowMode(io, action, input) {
+        const result = await io.usbRun(action, input);
+        if (result.ok || !result.slow_mode || !(await io.confirmSlow(result.error))) return result;
+        return io.usbRun(action, Object.assign({}, input, { slow: true }));
+    }
+
+    // Mod Jibo: the USB part (optional backup, then int-developer + Wi-Fi in one write), then Jibo's IP and
+    // exactly what Convert to 5x1 does. answers: { backup, ssid, password, open }.
+    async function runMod(io, answers) {
+        const input = { backup: Boolean(answers.backup), ssid: answers.ssid, password: answers.open ? '' : answers.password, open: Boolean(answers.open) };
+        let result;
+        try { result = await withSlowMode(io, 'mod', input); } finally { input.password = answers.password = ''; }
+        if (!result.ok) return { step: 'failed', error: result.error };
+        const host = await io.askHost(result);
+        if (!host) return { step: 'modded', result };
+        return { step: 'converted', result, convert: await io.convert(host) };
+    }
+
+    const api = { SIZES, RATES, rate, duration, estimate, Progress, withSlowMode, runMod };
+    if (typeof module === 'object' && module.exports) module.exports = api; else root.modflow = api;
+})(this);

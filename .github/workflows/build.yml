@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 p7zip-full
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 p7zip-full gcc-arm-none-eabi
       - run: python3 build/dfu.py toolkit && python3 build/dfu.py windows-tools windows-tools
       - uses: actions/upload-artifact@v4
         with: {name: usb-windows-tools, path: windows-tools/, if-no-files-found: error}
@@ -82,6 +82,9 @@ jobs:
           "$out/debugfs.exe" -V
       - if: runner.os == 'Windows'
         run: python build/dfu.py windows-runtime windows-tools
+      - name: ARM compiler for slow mode's eMMC payload
+        if: runner.os != 'Windows'
+        run: if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi; else brew install arm-none-eabi-gcc; fi
       - if: runner.os != 'Windows'
         run: python build/dfu.py tools
       - run: python build/dfu.py freeze

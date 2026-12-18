@@ -8,6 +8,7 @@ const { spawn } = require('child_process');
 const finder = require('./finder');
 const conversion = require('./conversion');
 const updater = require('./updater');
+const wifi = require('./wifi');
 
 // BEep's page scripts (5x1 look + bridge), copied from BEep's BEacon.swift by tools/sync-beep-scripts.js.
 const SCRIPTS = {
@@ -19,7 +20,7 @@ const CHECK = process.argv.indexOf('--check') >= 0;
 // Saved robots stay in the folder the app used while it was called BEetle (2.0), unless one is given (the app check).
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'BEetle'));
 
-let win = null, store = null, scanning = null, usbBusy = false, converting = false, backupFolder = null;
+let win = null, store = null, scanning = null, usbBusy = false, converting = false, backupFolder = null, usbChild = null;
 
 function send(channel, value) { if (win && !win.isDestroyed()) win.webContents.send(channel, value); }
 function changed() { send('robots', store.robots); }
@@ -64,6 +65,16 @@ ipcMain.handle('rescan', () => { rescan(); return true; });
 ipcMain.handle('check', (e, host) => finder.probe(String(host).trim()).then(remember));
 ipcMain.handle('forget', (e, name) => { store.forget(name); changed(); });
 ipcMain.handle('open-external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
+// Mod Jibo: this computer's Wi-Fi name, its saved password only when the user clicks for it (never logged or
+// kept here), and Jibo's address after he joins Wi-Fi (a 5x1 robot answers the scan; one not on 5x1 yet shows
+// up in the ARP table the scan fills).
+ipcMain.handle('wifi-ssid', () => wifi.currentSsid());
+ipcMain.handle('wifi-password', (e, ssid) => wifi.savedPassword(String(ssid || '')));
+ipcMain.handle('find-jibo', async () => {
+    await rescan();
+    const known = store.robots.map(r => r.host);
+    return finder.arpJibos(await finder.arpTable()).filter(host => known.indexOf(host) < 0);
+});
 ipcMain.handle('convert', async (e, host) => {
     // Keep the computer awake: sleeping would drop the connection (PM itself keeps going on Jibo).
     const blocker = powerSaveBlocker.start('prevent-app-suspension');
@@ -93,7 +104,9 @@ function usb(action, onLine, input) {
         let result = null, buffer = '';
         const child = spawn(command, args, { windowsHide: true });
         child.stdin.on('error', () => {}); // the helper may exit before reading (e.g. no robot)
-        child.stdin.end(input ? JSON.stringify(input) + '\n' : ''); // Wi-Fi details go on stdin, never on the command line
+        // Wi-Fi details go on stdin, never on the command line. It stays open for a later "stop" (usb-stop).
+        child.stdin.write(input ? JSON.stringify(input) + '\n' : '{}\n');
+        if (action === 'status' || action === 'usb-helper') child.stdin.end(); else usbChild = child;
         const take = chunk => {
             buffer += chunk;
             const lines = buffer.split(/\r?\n|\r/); buffer = lines.pop();
@@ -105,6 +118,7 @@ function usb(action, onLine, input) {
         child.stdout.on('data', take); child.stderr.on('data', take);
         child.on('error', e => { result = { ok: false, error: e.message }; });
         child.on('close', code => {
+            if (usbChild === child) usbChild = null;
             if (stage) fs.rmSync(stage, { recursive: true, force: true });
             // pkexec: 126 = the password prompt was dismissed, 127 = not authorized
             if (!result && (code === 126 || code === 127) && command === 'pkexec') result = { ok: false, error: 'BEep needs your password to reach Jibo over USB.' };
@@ -114,17 +128,22 @@ function usb(action, onLine, input) {
 }
 ipcMain.handle('usb-status', () => usbBusy ? { busy: true } : usb('status'));
 ipcMain.handle('usb-run', async (e, action, input) => {
-    if (!['int-developer', 'backup', 'wifi', 'usb-helper'].includes(action)) return { ok: false, error: 'Unknown USB step.' };
+    if (!['int-developer', 'backup', 'wifi', 'mod', 'usb-helper'].includes(action)) return { ok: false, error: 'Unknown USB step.' };
     if (usbBusy) return { ok: false, error: 'Another USB step is still running.' };
     usbBusy = true;
     const blocker = powerSaveBlocker.start('prevent-app-suspension');
     try {
-        const wifi = action === 'wifi' && input ? { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) } : null;
-        const result = await usb(action, line => send('usb-line', line), wifi);
-        if (result.ok && result.folder) backupFolder = result.folder;
+        input = input || {};
+        const request = { slow: Boolean(input.slow) };
+        if (action === 'wifi' || action === 'mod') Object.assign(request, { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) });
+        if (action === 'mod') request.backup = Boolean(input.backup);
+        if (action === 'backup') request.skills = input.skills !== false;
+        const result = await usb(action, line => send('usb-line', line), request);
+        if (result.ok && (result.folder || result.backup_folder)) backupFolder = result.folder || result.backup_folder;
         return result;
     } finally { usbBusy = false; powerSaveBlocker.stop(blocker); }
 });
+ipcMain.handle('usb-stop', () => { if (usbChild) usbChild.stdin.write('stop\n'); });
 ipcMain.handle('show-backup', () => { if (backupFolder) shell.openPath(backupFolder); });
 ipcMain.handle('check-done', (e, report) => {
     if (!CHECK) return;

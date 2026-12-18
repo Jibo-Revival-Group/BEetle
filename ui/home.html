@@ -37,6 +37,9 @@
         #toolForm .field { display: flex; padding: 0 16px; border-radius: 16px; margin-bottom: 10px; }
         #toolForm .field input { flex: 1; height: 44px; font-size: 15px; }
         .choice { display: flex; gap: 18px; margin: 4px 4px 12px; font-size: 14px; }
+        .choice.stack { flex-direction: column; gap: 8px; }
+        .choice small { color: var(--muted); }
+        .link { background: none; border: 0; color: #2cc7f2; font-size: 13px; padding: 0 4px; margin: -2px 0 12px; }
         .rcm { font-size: 13px; color: var(--muted); margin: 4px 2px 12px; }
         .rcm summary { cursor: pointer; color: #2cc7f2; }
         .rcm ol { padding-left: 20px; margin: 8px 0 0; }
@@ -71,6 +74,7 @@
 
     <h2>Tools</h2>
     <div class="tools">
+        <button class="green wide" data-tool="mod">Mod Jibo</button>
         <button class="green wide" data-tool="convert">Convert to 5x1</button>
         <button class="tool glass" data-tool="backup">Back up eMMC</button>
         <button class="tool glass" data-tool="int-developer">Enter int-developer</button>
@@ -83,15 +87,25 @@
         <h2 id="toolTitle"></h2>
         <p id="toolText" class="muted"></p>
         <form id="toolForm">
-            <div data-for="convert" class="field glass"><input id="host" placeholder="Jibo's IP address" autocomplete="off" spellcheck="false" aria-label="Jibo's IP address"></div>
-            <div data-for="wifi" class="field glass"><input id="ssid" placeholder="Wi-Fi network name (SSID)" autocomplete="off" spellcheck="false" aria-label="Wi-Fi network name"></div>
-            <div data-for="wifi" class="choice">
+            <div data-for="convert mod-ip" class="field glass"><input id="host" placeholder="Jibo's IP address" autocomplete="off" spellcheck="false" aria-label="Jibo's IP address"></div>
+            <button type="button" data-for="mod-ip" id="lookAgain" class="link">Look for Jibo on this network again</button>
+            <div data-for="backup" class="choice stack" role="radiogroup" aria-label="What to back up">
+                <label><input type="radio" name="scope" value="all" checked> Everything <small id="estAll"></small></label>
+                <label><input type="radio" name="scope" value="system"> Only the system, not the skills partition <small id="estSystem"></small></label>
+            </div>
+            <div data-for="mod" class="choice stack" role="radiogroup" aria-label="Back up first">
+                <label><input type="radio" name="modBackup" value="yes" checked> Back up Jibo first (recommended) <small id="estMod"></small></label>
+                <label><input type="radio" name="modBackup" value="no"> Don't back up</label>
+            </div>
+            <div data-for="wifi mod" class="field glass"><input id="ssid" placeholder="Wi-Fi network name (SSID)" autocomplete="off" spellcheck="false" aria-label="Wi-Fi network name"></div>
+            <div data-for="wifi mod" class="choice">
                 <label><input type="radio" name="kind" value="protected" checked> Protected (WPA/WPA2)</label>
                 <label><input type="radio" name="kind" value="open"> Open network</label>
             </div>
-            <div data-for="wifi" data-password class="field glass"><input id="password" type="password" placeholder="Wi-Fi password" autocomplete="off" aria-label="Wi-Fi password"></div>
-            <div data-for="wifi" data-password class="field glass"><input id="password2" type="password" placeholder="Confirm Wi-Fi password" autocomplete="off" aria-label="Confirm Wi-Fi password"></div>
-            <details data-for="backup int-developer wifi" class="rcm">
+            <div data-for="wifi mod" data-password class="field glass"><input id="password" type="password" placeholder="Wi-Fi password" autocomplete="off" aria-label="Wi-Fi password"></div>
+            <div data-for="wifi mod" data-password class="field glass"><input id="password2" type="password" placeholder="Confirm Wi-Fi password" autocomplete="off" aria-label="Confirm Wi-Fi password"></div>
+            <button type="button" data-for="mod" data-password id="fillPassword" class="link">Use the password this computer saved for this network</button>
+            <details data-for="backup int-developer wifi mod" class="rcm">
                 <summary>How do I put Jibo in RCM mode?</summary>
                 <ol>
                     <li>Fully shut Jibo down.</li>
@@ -103,6 +117,7 @@
             </details>
             <div class="actions">
                 <button type="button" id="toolClose" class="ghost">Close</button>
+                <button type="button" id="toolStop" class="ghost" hidden>Stop backup</button>
                 <button type="button" id="showBackup" class="ghost" hidden>Show backup</button>
                 <button type="submit" id="toolGo" class="green"></button>
             </div>
@@ -113,6 +128,7 @@
 
     <footer><button id="site">Made by 5x1 · 5x1.com</button></footer>
 </main>
+<script src="modflow.js"></script>
 <script src="home.js"></script>
 </body>
 </html>

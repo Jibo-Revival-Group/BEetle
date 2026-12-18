@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build the ShofEL RCM host for this OS (or Windows, cross-compiled on Linux) the way the
 DFU Mod Toolkit does: pinned ShofEL commit + the toolkit's patch, with the stage protocol pinned
-to the toolkit's RAM loader. The ARM payloads are the toolkit's prebuilt, manifest-checked ones.
+to the toolkit's RAM loader. The ARM payloads are the toolkit's prebuilt, manifest-checked ones, plus
+emmc_server.bin for slow mode (raw eMMC while Jibo stays in RCM), built here from the same patched tree
+with arm-none-eabi-gcc.
 
 usage: shofel.py OUT [--windows LIBUSB_DIR] [--libusb-prefix PREFIX]
 """
@@ -87,7 +89,9 @@ def main():
         else:
             make = ["DFU_STAGE2_ENABLE_LAUNCH=1"]  # Linux: the toolkit's usbfs backend, no libusb
         (work / "build/obj_x86").mkdir(parents=True, exist_ok=True)
+        (work / "build/obj_arm").mkdir(parents=True, exist_ok=True)
         run("make", "-B", "shofel2_t124", *make, cwd=work)
+        run("make", "emmc_server.bin", cwd=work)
         host = work / ("shofel2_t124.exe" if args.windows else "shofel2_t124")
         if host.read_bytes().count(bytes.fromhex(loader_sha)) != 1:
             raise SystemExit("the built host does not carry the loader hash")
@@ -99,6 +103,7 @@ def main():
         shutil.copy2(host, args.out / host.name)
         for name in PAYLOADS:
             shutil.copy2(payloads / name, args.out / name)
+        shutil.copy2(work / "emmc_server.bin", args.out / "emmc_server.bin")
     print("ShofEL host and payloads in", args.out)
 
 
