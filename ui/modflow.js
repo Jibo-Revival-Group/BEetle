@@ -3,8 +3,8 @@
 // Loaded by ui/home.html as a plain script (window.modflow) and by Node tests (module.exports).
 (function (root) {
     // Partition sizes in bytes: rootfsA + rootfsB + services + var (the toolkit's known sizes), and skills as a
-    // real robot reports it (it can differ a little between robots).
-    const SIZES = { system: 4718592000, skills: 10991139328 };
+    // real robot reports it (it can differ a little between robots); var and one root slot on their own.
+    const SIZES = { system: 4718592000, skills: 10991139328, var: 524288000, rootfs: 1048576000 };
     // Estimates, not measurements on this computer: the toolkit README's 500 MiB var read (52 s queued on Linux,
     // 115 s with dfu-util) and ShofEL emmc_server's own read-speed note for slow mode.
     const RATES = { linux: 10e6, other: 4.5e6, slow: 1.1e6 };
@@ -20,9 +20,17 @@
 
     function estimate(bytes, platform, slow) { return duration(bytes / rate(platform, slow)); }
 
+    // What a backup reads from Jibo. Full: every partition. Personal: today's USB program reads whole partitions, so
+    // BEep reads var, one root slot (touchscreen calibration) and all of skills, and keeps only his files.
+    // shortcut: assumes the USB program without the block mailbox; once that ships, personal reads var plus his files.
+    function backupBytes(scope) { return scope === 'full' ? SIZES.system + SIZES.skills : SIZES.var + SIZES.rootfs + SIZES.skills; }
+    function backupEstimate(scope, platform) {
+        return (scope === 'full' ? 'about ' + size(backupBytes(scope)) + ', ' : '') + estimate(backupBytes(scope), platform);
+    }
+
     // A backup file's size next to the size of what it holds (empty space takes almost nothing in a .j5b).
     function size(bytes) { return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB'; }
-    function savedSize(bytes, full) { return bytes && full ? size(bytes) + ' instead of ' + size(full) : ''; }
+    function savedSize(bytes, full) { return bytes && full ? size(bytes) + ' instead of ' + size(full) : bytes ? size(bytes) : ''; }
 
     // Live estimate from the helper's progress lines ("… | 225.0/500.0 MiB | 9.60 MiB/s | …" every few seconds,
     // or ShofEL's "Progress: 12.3 / 500.0 MB"). A partition (or skills chunk) is done when the next line starts
@@ -67,15 +75,15 @@
     }
 
     // Mod Jibo: everything happens over USB (optional backup, 5x1's system, Wi-Fi and the update server), then the
-    // owner finishes on Jibo himself. answers: { backup, ssid, password, open }.
+    // owner finishes on Jibo himself. answers: { backup: 'personal' | 'full' | false, ssid, password, open }.
     async function runMod(io, answers) {
-        const input = { backup: Boolean(answers.backup), ssid: answers.ssid, password: answers.open ? '' : answers.password, open: Boolean(answers.open) };
+        const input = { backup: answers.backup || false, ssid: answers.ssid, password: answers.open ? '' : answers.password, open: Boolean(answers.open) };
         let result;
         try { result = await withSlowMode(io, 'mod', input); } finally { input.password = answers.password = ''; }
         if (!result.ok) return { step: 'failed', error: result.error };
         return { step: 'installed', result, next: nextSteps(result) };
     }
 
-    const api = { SIZES, RATES, rate, duration, estimate, size, savedSize, Progress, withSlowMode, nextSteps, runMod };
+    const api = { SIZES, RATES, rate, duration, estimate, backupBytes, backupEstimate, size, savedSize, Progress, withSlowMode, nextSteps, runMod };
     if (typeof module === 'object' && module.exports) module.exports = api; else root.modflow = api;
 })(this);

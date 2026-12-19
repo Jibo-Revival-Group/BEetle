@@ -89,11 +89,12 @@
         <form id="toolForm">
             <div data-for="convert" class="field glass"><input id="host" placeholder="Jibo's IP address" autocomplete="off" spellcheck="false" aria-label="Jibo's IP address"></div>
             <div data-for="backup" class="choice stack" role="radiogroup" aria-label="What to back up">
-                <label><input type="radio" name="scope" value="all" checked> Everything, with his memories, photos and skills (about 11 GB) <small id="estAll"></small></label>
-                <label><input type="radio" name="scope" value="system"> Only his system, without his memories, photos and skills <small id="estSystem"></small></label>
+                <label><input type="radio" name="scope" value="personal" checked> Personal backup: his memories, photos, recordings, settings and calibration (smaller and faster) <small id="estPersonal"></small></label>
+                <label><input type="radio" name="scope" value="full"> Full backup: everything, so Jibo can be put back exactly as he is <small id="estFull"></small></label>
             </div>
             <div data-for="mod" class="choice stack" role="radiogroup" aria-label="Back up first">
-                <label><input type="radio" name="modBackup" value="yes" checked> Back up Jibo first (recommended) <small id="estMod"></small></label>
+                <label><input type="radio" name="modBackup" value="personal" checked> Personal backup first: his memories, photos, recordings, settings and calibration <small id="estModPersonal"></small></label>
+                <label><input type="radio" name="modBackup" value="full"> Full backup first: everything, so Jibo can be put back exactly as he is <small id="estModFull"></small></label>
                 <label><input type="radio" name="modBackup" value="no"> Don't back up</label>
             </div>
             <div data-for="wifi mod" class="field glass"><input id="ssid" placeholder="Wi-Fi network name (SSID)" autocomplete="off" spellcheck="false" aria-label="Wi-Fi network name"></div>

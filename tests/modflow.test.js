@@ -14,6 +14,9 @@ test('estimates come from the partition sizes and the transport speed, worded fo
     assert.strictEqual(modflow.estimate(all, 'win32'), 'about 58 minutes');
     assert.strictEqual(modflow.estimate(all, 'darwin', true), 'about 4 hours');
     assert.strictEqual(modflow.estimate(modflow.SIZES.system, 'linux'), 'about 8 minutes');
+    assert.strictEqual(modflow.backupEstimate('full', 'linux'), 'about 15.7 GB, about 26 minutes');
+    assert.strictEqual(modflow.backupEstimate('personal', 'linux'), 'about 21 minutes');
+    assert.strictEqual(modflow.backupEstimate('personal', 'win32'), 'about 47 minutes');
 });
 
 test('the live estimate follows the measured speed across partitions and skills chunks', () => {
@@ -93,4 +96,5 @@ test('a backup file size is shown next to the size of what it holds', () => {
     assert.strictEqual(modflow.savedSize(3.14e9, 15.71e9), '3.1 GB instead of 15.7 GB');
     assert.strictEqual(modflow.savedSize(412e6, 4.7e9), '412 MB instead of 4.7 GB');
     assert.strictEqual(modflow.savedSize(null, null), ''); // no backup this time
+    assert.strictEqual(modflow.savedSize(41e6, null), '41 MB'); // a personal backup holds files, not whole partitions
 });

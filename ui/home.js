@@ -58,8 +58,8 @@ const RESET = ' Press the RESET button under the hatch (the upper small button) 
 const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\nIt can use slow mode instead: the same step, done straight from RCM mode. " +
     'Slow mode is much slower (a full backup can take several hours), but changing settings stays quick. ' +
     "If Jibo's red light went off, put him back in RCM mode first.\n\nUse slow mode?";
-const { SIZES } = modflow;
 const est = (bytes, slow) => modflow.estimate(bytes, beetle.platform, slow);
+const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(id).textContent = '(' + modflow.backupEstimate(scope, beetle.platform) + ')'; });
 const TOOLS = {
     mod: {
         title: 'Mod Jibo', go: 'Mod Jibo', usb: true,
@@ -73,9 +73,9 @@ const TOOLS = {
     },
     backup: {
         title: 'Back up eMMC', go: 'Back up', usb: true,
-        text: "Saves Jibo's eMMC as one backup file in the Jibo-Backups folder in your home folder: his system first, then his memories, photos and skills, which take most of the time. Jibo must be in RCM mode on USB.",
+        text: 'Saves a backup of Jibo as one file in the Jibo-Backups folder in your home folder. Jibo must be in RCM mode on USB.',
         busy: 'Backing up… keep Jibo plugged in.',
-        done: result => 'Backup saved to ' + result.file + (result.bytes ? ' (' + modflow.savedSize(result.bytes, result.full_bytes) + ').' : '.') + (
+        done: result => (result.scope === 'personal' ? 'Personal backup' : 'Backup') + ' saved to ' + result.file + (result.bytes ? ' (' + modflow.savedSize(result.bytes, result.full_bytes) + ').' : '.') + (
             result.skills === 'stopped' ? ' You stopped before his memories, photos and skills were saved; his system is in the backup.' : '')
     },
     'int-developer': {
@@ -120,9 +120,9 @@ function openTool(name) {
     const tool = TOOLS[name];
     say(tool.usb ? usbState.textContent : '', tool.usb ? usbState.className.replace('usb-state', '').trim() : 'muted');
     if (name === 'convert' && !$('host').value) beetle.robots().then(robots => { if (robots.length === 1) $('host').value = robots[0].host; });
-    if (name === 'backup') { $('estAll').textContent = '(' + est(SIZES.system + SIZES.skills) + ')'; $('estSystem').textContent = '(' + est(SIZES.system) + ')'; }
+    if (name === 'backup') showEstimates({ personal: 'estPersonal', full: 'estFull' });
     if (name === 'mod') {
-        $('estMod').textContent = '(' + est(SIZES.system + SIZES.skills) + ')';
+        showEstimates({ personal: 'estModPersonal', full: 'estModFull' });
         if (!$('ssid').value) beetle.wifiSsid().then(ssid => { if (ssid && !$('ssid').value) $('ssid').value = ssid; });
     }
     $('password').value = $('password2').value = '';
@@ -191,15 +191,15 @@ form.addEventListener('submit', e => {
     if (running) return;
     const name = current, tool = TOOLS[name];
     if (name === 'convert' && !$('host').value.trim()) return say("Enter Jibo's IP address (it's on his screen, or in Settings › Wi-Fi).", 'red');
-    let input = name === 'backup' ? { skills: choice('scope') !== 'system' } : {};
+    let input = name === 'backup' ? { personal: choice('scope') !== 'full' } : {};
     if (name === 'wifi' || name === 'mod') {
         input = wifiInput();
         if (!input) return;
-        if (name === 'mod') input.backup = choice('modBackup') !== 'no';
+        if (name === 'mod') input.backup = choice('modBackup') === 'no' ? false : choice('modBackup') || 'personal';
     }
     $('password').value = $('password2').value = '';
     if (name === 'mod') return mod(input);
-    begin(tool.busy, name === 'backup' ? SIZES.system + (input.skills ? SIZES.skills : 0) : 0);
+    begin(tool.busy, name === 'backup' ? modflow.backupBytes(input.personal ? 'personal' : 'full') : 0);
     const work = name === 'convert' ? beetle.convert($('host').value.trim()) : modflow.withSlowMode(usbIo, name, input);
     input = null;
     work.then(result => {
@@ -212,7 +212,7 @@ form.addEventListener('submit', e => {
 });
 
 function mod(answers) {
-    begin(TOOLS.mod.busy, answers.backup ? SIZES.system + SIZES.skills : 0);
+    begin(TOOLS.mod.busy, answers.backup ? modflow.backupBytes(answers.backup) : 0);
     modflow.runMod(usbIo, answers).then(outcome => {
         lock(false);
         if (outcome.step === 'failed') say('⚠ ' + outcome.error, 'red');

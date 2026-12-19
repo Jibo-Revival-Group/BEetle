@@ -655,6 +655,18 @@ class ModTests(unittest.TestCase):
         self.assertEqual((result["backup_folder"], result["backup_file"]), (str(folder), None))
         self.assertTrue((folder / "var.img").is_file())  # never converted or removed
 
+    def test_a_personal_backup_stands_in_for_var_and_the_rest_of_jibo_is_read_live(self):
+        api, bench = FakeToolkit("rcm"), FakeBench(self)
+        with unittest.mock.patch.object(beep_dfu, "copy_files", lambda *a: bench.events.append(("copy-files",))):
+            result = self.run_mod(api, backup="personal")
+        self.assertEqual(api.calls, [("enter", "1-2", True), ("backup", ("var",), "1-2")])  # only var read whole
+        events = [e for e in bench.events if e[0] != "offer"]
+        self.assertEqual(events[:3], [("copy-files",), ("edit-var", "backed-up-var", "Home", "hunter22"),
+                                      ("order", {"rootfsA": "rootfsA", "rootfsB": "rootfsB"})])
+        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], None), events)  # metadata read live
+        self.assertEqual(events[-1], ("write-var", "var", "backup-var.img", "backed-up-var|bench"))
+        self.assertEqual(jibo_j5b.Reader(result["backup_file"]).metadata["scope"], "personal")
+
     def test_stopping_during_the_skills_backup_changes_nothing_on_jibo(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self)
         api.stop_during_skills = True

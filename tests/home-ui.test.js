@@ -118,7 +118,7 @@ test('a finished backup shows its file and how much smaller it is than Jibo\'s e
     const els = {};
     const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
         querySelectorAll: () => [], createElement: () => element() };
-    els.toolForm = element(); els.toolForm.kind = { value: 'open' }; els.toolForm.scope = { value: 'all' };
+    els.toolForm = element(); els.toolForm.kind = { value: 'open' }; els.toolForm.scope = { value: 'full' };
     const runs = [];
     const beetle = {
         usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }),
@@ -142,5 +142,59 @@ test('a finished backup shows its file and how much smaller it is than Jibo\'s e
         assert.strictEqual(els.toolStatus.textContent, '✓ Backup saved to /home/z/Jibo-Backups/Jibo/2026.j5b (3.1 GB instead of 15.7 GB).' + expected);
         assert.strictEqual(els.showBackup.hidden, false);
     }
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(runs[0])), ['backup', { skills: true }]);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(runs[0])), ['backup', { personal: false }]);
+});
+
+function page(usbRun) {
+    const els = {};
+    const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
+        querySelectorAll: () => [], createElement: () => element() };
+    els.toolForm = element(); els.toolForm.kind = { value: 'protected' };
+    const runs = [];
+    const beetle = {
+        platform: 'linux', usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }), wifiSsid: () => Promise.resolve(''),
+        usbRun: (action, input) => { runs.push([action, Object.assign({}, input)]); return Promise.resolve(usbRun(action, input)); },
+        onConvertLine() {}, onUsbLine() {}, onRobots() {}, robots: () => Promise.resolve([]), check() {}, forget() {}, openExternal() {}, showBackup() {}
+    };
+    const context = { document, beetle, location: { search: '' }, URLSearchParams, sessionStorage: { getItem() {}, setItem() {} },
+        setInterval() {}, JSON, Promise, console };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/modflow.js'), 'utf8'), context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/home.js'), 'utf8'), context);
+    const submit = async () => {
+        els.toolForm.listeners.submit[0]({ preventDefault() {} });
+        for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    return { els, runs, open: name => vm.runInContext('openTool', context)(name), submit };
+}
+
+test('Back up eMMC: a personal backup unless Full is chosen, each with its estimate', async () => {
+    const { els, runs, open, submit } = page(() => ({ ok: true, scope: 'personal', file: '/home/z/Jibo-Backups/Jibo/2026.j5b', bytes: 41e6, full_bytes: null }));
+    open('backup');
+    assert.strictEqual(els.estFull.textContent, '(about 15.7 GB, about 26 minutes)');
+    assert.strictEqual(els.estPersonal.textContent, '(about 21 minutes)'); // today's USB program reads skills whole
+    els.toolForm.scope = { value: 'personal' }; // the checked default in home.html
+    await submit();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['backup', { personal: true }]]);
+    assert.strictEqual(els.toolStatus.textContent, '✓ Personal backup saved to /home/z/Jibo-Backups/Jibo/2026.j5b (41 MB).');
+    const html = fs.readFileSync(path.join(__dirname, '../ui/home.html'), 'utf8');
+    assert.match(html, /name="scope" value="personal" checked> Personal backup: his memories, photos, recordings, settings and calibration \(smaller and faster\)/);
+    assert.match(html, /name="scope" value="full"> Full backup: everything, so Jibo can be put back exactly as he is/);
+});
+
+test('Mod Jibo: personal backup by default, full or none when chosen', async () => {
+    const html = fs.readFileSync(path.join(__dirname, '../ui/home.html'), 'utf8');
+    assert.deepStrictEqual([...html.matchAll(/name="modBackup" value="(\w+)"( checked)?/g)].map(m => m[1] + (m[2] || '')),
+        ['personal checked', 'full', 'no']);
+    for (const [picked, sent] of [['personal', 'personal'], ['full', 'full'], ['no', false]]) {
+        const { els, runs, open, submit } = page(() => ({ ok: true, oobe: false, beam: true, backup_bytes: picked === 'no' ? null : 41e6 }));
+        open('mod');
+        assert.strictEqual(els.estModPersonal.textContent, '(about 21 minutes)');
+        assert.strictEqual(els.estModFull.textContent, '(about 15.7 GB, about 26 minutes)');
+        els.toolForm.modBackup = { value: picked };
+        els.ssid.value = 'Home'; els.password.value = els.password2.value = 'hunter22';
+        await submit();
+        assert.strictEqual(runs[0][1].backup, sent);
+        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1.' + (sent ? ' His backup is saved (41 MB).' : '') + ' To finish:');
+    }
 });
