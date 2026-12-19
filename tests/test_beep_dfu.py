@@ -473,6 +473,7 @@ class FakeBench:
             ("write-var", getattr(device, "name", None) or device.base_sector, Path(before).name,
              Path(edited).read_text())) or {"status": "verified"}
         rpc = types.ModuleType("jibo_block_rpc")
+        rpc.PARTITIONS = ("var", "services", "skills", "rootfsA", "rootfsB")
         rpc.available = lambda listing: self.mailbox and "name=" in listing
 
         class BlockRpc:
