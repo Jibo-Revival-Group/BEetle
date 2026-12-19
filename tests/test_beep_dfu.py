@@ -531,12 +531,15 @@ class ModTests(unittest.TestCase):
         api, bench = FakeToolkit("rcm"), FakeBench(self)
         result = self.run_mod(api, backup=True)
         self.assertEqual([c for c in api.calls if c[0] != "backup"], [("enter", "1-2", True)])
-        self.assertEqual(bench.events, [
-            ("offer", "os"), ("offer", "services"), ("edit-var", "backed-up-var", "Home", "hunter22"),
+        events = [e for e in bench.events if e[0] != "offer"]
+        self.assertEqual(events, [
+            ("edit-var", "backed-up-var", "Home", "hunter22"),
             ("order", {"rootfsA": "j5b:rootfsA", "rootfsB": "j5b:rootfsB"})] + self.BUILDS + [
+            ("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "j5b:skills"),  # BEam over USB, like BEnch
             ("install", "rootfsB", "rootfs-image"), ("install", "rootfsA", "rootfs-image"),
             ("install", "services", "services-image"), ("write-var", "var", "backup-var.img", "backed-up-var|bench")])
-        self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["ssid"]), ("normal", False, False, "Home"))
+        self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["beam"], result["ssid"]),
+                         ("normal", False, False, True, "Home"))
         self.assertNotIn("hunter22", json.dumps(result))
         self.assertTrue(Path(result["backup_file"]).is_file())  # the backup stays
         self.assertEqual(result["backup_bytes"], Path(result["backup_file"]).stat().st_size)
@@ -767,9 +770,10 @@ class SlowModeTests(unittest.TestCase):
         result = beep_dfu.slow(self.api, "mod", dict(ModTests.WIFI, backup=True, slow=True))
         self.assertEqual(self.emmc.reads, ["Reading " + n + " in slow mode" for n in
                                            ("rootfsA", "rootfsB", "services", "var", "skills")])  # nothing read twice
-        self.assertEqual(bench.events[2:], [
+        self.assertEqual([e for e in bench.events[2:] if e[0] != "offer"], [
             ("edit-var", "live-var", "Home", "hunter22"), ("order", {"rootfsA": "j5b:rootfsA", "rootfsB": "j5b:rootfsB"}),
             ("build", "os.tar", 1024, "rootfs", 16384), ("build", "services.tar", 1536, "services", 8192),
+            ("skills", "slow:500", 2560, ["@be/be", "jibo-tbd"], "j5b:skills"),
             ("install", "slow:200", "rootfs-image"), ("install", "slow:100", "rootfs-image"),
             ("install", "slow:300", "services-image"), ("write-var", 400, "backup-var.img", "live-var|bench")])
         reader = jibo_j5b.Reader(result["backup_file"])

@@ -66,6 +66,13 @@ test('Mod Jibo: one USB step with the answers, then what the owner does next (no
     assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
+test('Mod Jibo: with 5x1\'s skills written over USB there is no update to run', async () => {
+    const outcome = await modflow.runMod(fakeIo([{ ok: true, mode: 'normal', oobe: false, beam: true }]), { ssid: 'Home', password: 'pw' });
+    assert.match(outcome.next[0], /RESET/);
+    assert.match(outcome.next[1], /nothing else to install/);
+    assert.doesNotMatch(outcome.next.join(' '), /software update/);
+});
+
 test('Mod Jibo: a Jibo that was never set up finishes in his setup screens', async () => {
     const outcome = await modflow.runMod(fakeIo([{ ok: true, mode: 'oobe', oobe: true }]), { ssid: 'Home', password: 'pw' });
     assert.match(outcome.next[1], /setup screens/);

@@ -53,13 +53,15 @@
         return io.usbRun(action, Object.assign({}, input, { slow: true }));
     }
 
-    // What the owner does after Mod Jibo: BEep's last screen. The rest of 5x1 comes as a software update.
+    // What the owner does after Mod Jibo: BEep's last screen. Without BEam written over USB, the rest comes as a software update.
     function nextSteps(result) {
         return [
             'Press the RESET button under the hatch (the upper small button) to restart Jibo.',
             result.oobe
                 ? 'He starts in his setup screens. Follow them on his screen: he joins your Wi-Fi network, downloads the rest of 5x1 and restarts a few times by himself.'
-                : "When he's awake, open Settings on his screen and run a software update. He downloads the rest of 5x1 and restarts a few times by himself.",
+                : result.beam
+                    ? "He starts with 5x1 already on him: nothing else to install."
+                    : "When he's awake, open Settings on his screen and run a software update. He downloads the rest of 5x1 and restarts a few times by himself.",
             'Keep him plugged in to power until he shows his eye again. This can take 15 minutes or more.'
         ];
     }

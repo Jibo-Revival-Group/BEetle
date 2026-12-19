@@ -630,7 +630,7 @@ class SlowJibo:
 
 
 def install_5x1(api, jibo, wifi, saved, system, services):
-    """After the backup: one var edit (mode, Wi-Fi, BEaker), BEam for a Jibo that was never set up, BEnch's system
+    """After the backup: one var edit (mode, Wi-Fi, BEaker), BEam (every robot, when it can be written as changed blocks), BEnch's system
     and services built locally, then the writes: BEam, the system into both root slots (the one he probably boots
     last), services, var last. Nothing is written until every download, image and check is done. Backup images
     replace reads only while still valid (same robot, unchanged file).
@@ -664,12 +664,14 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
     order = bench.write_order({slot: reference(slot) or jibo.system(slot) for slot in bench.SLOTS})
+    # BEam goes on over USB like BEnch, for every robot. Without a way to write only changed blocks into the skills
+    # partition (old loader, or slow mode with no backup to edit), a set-up Jibo gets BEam from the Settings update
+    # instead; a never-set-up Jibo can't finish without it, so he is refused as before.
     beam = {}
-    if var["oobe"]:
-        if jibo.device("skills") is None:
-            raise RuntimeError(NO_SETUP)
-        if jibo.slow and not reference("skills"):
-            raise RuntimeError(NO_SETUP_SLOW)
+    can_beam = jibo.device("skills") is not None and not (jibo.slow and not reference("skills"))
+    if var["oobe"] and not can_beam:
+        raise RuntimeError(NO_SETUP if jibo.device("skills") is None else NO_SETUP_SLOW)
+    if can_beam:
         beam = {name: fetch_package(offer(name), packages_folder(api), "5x1's " + name) for name in bench.BEAM}
     say("Building 5x1's system…")
     system_image = bench.build_image(system, directory / "system.img", directory / "build", size=jibo.sizes["rootfsA"],
@@ -694,7 +696,7 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     for folder in [directory, packages_folder(api)] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
         shutil.rmtree(folder, ignore_errors=True)
     return {"status": "installed", "previous_mode": var["previous_mode"], "mode": var["mode"], "oobe": var["oobe"],
-            "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam)}
+            "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam) and var["oobe"], "beam": bool(beam)}
 
 
 # -- Slow mode: no RAM loader; raw eMMC through ShofEL's emmc_server while Jibo stays in RCM --------------
