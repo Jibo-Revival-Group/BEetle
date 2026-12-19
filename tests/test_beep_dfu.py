@@ -301,10 +301,10 @@ class PresenceTests(unittest.TestCase):
 class FakeBench:
     """jibo_bench (toolkit) and the loader's block mailbox, as BEep's helper sees them."""
 
-    def __init__(self, test, mode="int-developer", system=(13, 1, 0), mailbox=True):
-        self.events, self.mode, self.system, self.mailbox = [], mode, system, mailbox
+    def __init__(self, test, mode="int-developer", order=("rootfsB", "rootfsA"), mailbox=True, fail=None):
+        self.events, self.mode, self.order, self.mailbox = [], mode, list(order), mailbox
         bench = types.ModuleType("jibo_bench")
-        bench.BEAM, bench.MIN_OS = ("@be/be", "jibo-tbd"), (13, 0, 0)
+        bench.BEAM, bench.SLOTS = ("@be/be", "jibo-tbd"), ("rootfsA", "rootfsB")
         events = self.events
 
         class FileSource:
@@ -321,18 +321,25 @@ class FakeBench:
             mode = "oobe" if self.mode == "oobe" else "normal"
             return {"previous_mode": self.mode, "mode": mode, "oobe": mode == "oobe"}
 
-        def os_version(source, size):
-            events.append(("os", source.name, size))
-            return self.system
+        def write_order(sources):
+            events.append(("order", {slot: source and source.name for slot, source in sources.items()}))
+            return self.order
 
-        def build_image(package, image, work, size):
-            events.append(("build", Path(package).name))
-            Path(image).write_text("services-image")
+        def build_image(package, image, work, size, label="services", inode_ratio=8192):
+            events.append(("build", Path(package).name, size, label, inode_ratio))
+            Path(image).write_text(label + "-image")
             return Path(image)
 
-        bench.FileSource, bench.ReadHashes, bench.edit_var, bench.os_version, bench.build_image = (
-            FileSource, ReadHashes, edit_var, os_version, build_image)
-        bench.install_image = lambda device, image, log: events.append(("install", device.name)) or {"status": "verified"}
+        def install_image(device, image, log, label):
+            if device.name == fail:
+                raise bench.BenchError("Jibo's system didn't read back as written.")
+            events.append(("install", device.name, Path(image).read_text()))
+            return {"status": "verified"}
+
+        bench.BenchError = type("BenchError", (Exception,), {})
+        bench.FileSource, bench.ReadHashes, bench.edit_var, bench.write_order, bench.build_image = (
+            FileSource, ReadHashes, edit_var, write_order, build_image)
+        bench.install_image = install_image
         bench.replace_folders = lambda device, size, packages, work, reference, log: events.append(
             ("skills", device.name, size, sorted(packages), reference and Path(reference).name))
         blocks = types.ModuleType("jibo_blocks")
@@ -391,24 +398,43 @@ class ModTests(unittest.TestCase):
     def run_mod(self, api, **request):
         return beep_dfu.mod(api, dict(self.WIFI, **request))
 
-    def test_set_up_robot_with_the_mailbox_backup_first_then_services_then_var_from_the_backup(self):
+    BUILDS = [("build", "os.tar", 1000, "rootfs", 16384), ("build", "services.tar", 2000, "services", 8192)]
+
+    def test_set_up_robot_with_the_mailbox_backup_first_then_system_services_and_var_from_the_backup(self):
         api, bench = FakeToolkit("rcm"), FakeBench(self)
         result = self.run_mod(api, backup=True)
         self.assertEqual([c for c in api.calls if c[0] != "backup"], [("enter", "1-2", True)])
         self.assertEqual(bench.events, [
-            ("offer", "services"), ("edit-var", "backed-up-var", "Home", "hunter22"),
-            ("os", "file:rootfsA.img", 1000), ("os", "file:rootfsB.img", 1000), ("build", "services.tar"),
-            ("install", "services"), ("write-var", "var", "var.img", "backed-up-var|bench")])
+            ("offer", "os"), ("offer", "services"), ("edit-var", "backed-up-var", "Home", "hunter22"),
+            ("order", {"rootfsA": "file:rootfsA.img", "rootfsB": "file:rootfsB.img"})] + self.BUILDS + [
+            ("install", "rootfsB", "rootfs-image"), ("install", "rootfsA", "rootfs-image"),
+            ("install", "services", "services-image"), ("write-var", "var", "var.img", "backed-up-var|bench")])
         self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["ssid"]), ("normal", False, False, "Home"))
         self.assertNotIn("hunter22", json.dumps(result))
         self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var.img").is_file())  # the backup stays
         self.assertFalse(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # working copies go once it's verified
 
+    def test_the_slot_jibo_boots_is_written_after_the_other_one_and_var_last(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self, order=("rootfsA", "rootfsB"))
+        self.run_mod(api)
+        self.assertEqual([e[1] for e in bench.events if e[0] in ("install", "write-var")],
+                         ["rootfsA", "rootfsB", "services", "var"])
+
+    def test_an_interrupted_system_write_stops_before_services_and_var_and_says_to_run_again(self):
+        for failing in ("rootfsB", "rootfsA"):
+            with self.subTest(failing=failing):
+                api, bench = FakeToolkit("dfu"), FakeBench(self, fail=failing)
+                with self.assertRaisesRegex(RuntimeError, "stopped partway.*run Mod Jibo again"):
+                    self.run_mod(api)
+                written = [e[1] for e in bench.events if e[0] in ("install", "write-var")]
+                self.assertEqual(written, [] if failing == "rootfsB" else ["rootfsB"])  # the booting slot was untouched
+                self.assertTrue(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # kept for the rerun's support logs
+
     def test_never_set_up_robot_stays_in_setup_and_gets_beam_on_the_skills_partition_first(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe")
         result = self.run_mod(api, backup=True)
-        self.assertEqual([e for e in bench.names() if e in ("skills", "install", "write-var", "offer")],
-                         ["offer", "offer", "offer", "skills", "install", "write-var"])
+        self.assertEqual([e[0] for e in bench.events if e[0] in ("skills", "install", "write-var", "offer", "build")],
+                         ["offer"] * 4 + ["build", "build", "skills", "install", "install", "install", "write-var"])
         self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "skills.img"), bench.events)
         self.assertEqual((result["mode"], result["oobe"], result["setup_skill"]), ("oobe", True, True))
 
@@ -416,14 +442,15 @@ class ModTests(unittest.TestCase):
         api, bench = FakeToolkit("dfu"), FakeBench(self)
         self.run_mod(api)
         self.assertIn(("read", "var", 0, 500), bench.events)
-        self.assertIn(("os", "rootfsA", 1000), bench.events)
+        self.assertIn(("order", {"rootfsA": "rootfsA", "rootfsB": "rootfsB"}), bench.events)
         self.assertFalse(api.calls)  # nothing through the old whole-partition path
 
-    def test_an_older_loader_writes_services_and_var_whole_and_reads_the_system_once(self):
+    def test_an_older_loader_writes_system_services_and_var_whole_and_never_reads_the_system(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self, mailbox=False)
         self.run_mod(api)
-        self.assertEqual(api.calls, [("read-var", "1-2"), ("backup", ("rootfsA", "rootfsB"), "1-2"),
+        self.assertEqual(api.calls, [("read-var", "1-2"), ("flash", ["rootfsB"], True), ("flash", ["rootfsA"], True),
                                      ("flash", ["services"], True), ("write-var", "var|bench", True)])
+        self.assertIn(("order", {"rootfsA": None, "rootfsB": None}), bench.events)
         self.assertFalse(list(api.BACKUP_ROOT.glob("var-backup-*")))
 
     def test_a_never_set_up_robot_on_an_older_loader_is_left_unchanged(self):
@@ -433,12 +460,16 @@ class ModTests(unittest.TestCase):
         self.assertFalse([c for c in api.calls if c[0] in ("flash", "write-var")])
         self.assertNotIn("build", bench.names())
 
-    def test_an_old_system_is_left_unchanged(self):
-        for version in ((12, 10, 0), None):
-            with self.subTest(version=version):
-                api, bench = FakeToolkit("dfu"), FakeBench(self, system=version)
-                with self.assertRaisesRegex(RuntimeError, "too old.*Nothing on Jibo was changed"):
-                    self.run_mod(api, backup=True)
+    def test_any_system_version_is_installed_but_an_unknown_layout_is_left_unchanged(self):
+        # No version gate any more: the system is replaced too. Unequal root slots (or a missing partition) aren't a Jibo BEep knows.
+        for sizes in ({"rootfsB": 999}, {"services": None}):
+            with self.subTest(sizes=sizes):
+                api, bench = FakeToolkit("dfu"), FakeBench(self)
+                original = api.available_backup_partitions
+                api.available_backup_partitions = lambda port: original(port)[:2] + (
+                    dict(original(port)[2], **{k: {"size_bytes": v} for k, v in sizes.items()}),)
+                with self.assertRaisesRegex(RuntimeError, "isn't laid out.*Nothing on Jibo was changed"):
+                    self.run_mod(api)
                 self.assertFalse([e for e in bench.names() if e in ("install", "write-var", "skills", "build")])
 
     def test_jibo_is_read_again_when_he_was_unplugged_after_the_backup(self):
@@ -452,7 +483,7 @@ class ModTests(unittest.TestCase):
         with unittest.mock.patch.object(beep_dfu, "backup", backup_then_replug):
             self.run_mod(api, backup=True)
         self.assertIn(("read", "var", 0, 500), bench.events)
-        self.assertIn(("os", "rootfsA", 1000), bench.events)
+        self.assertIn(("order", {"rootfsA": "rootfsA", "rootfsB": "rootfsB"}), bench.events)
 
     def test_jibo_is_read_again_when_the_emmc_cid_differs_or_a_backup_file_changed(self):
         for change in ("cid", "file"):
@@ -468,7 +499,8 @@ class ModTests(unittest.TestCase):
                 with unittest.mock.patch.object(beep_dfu, "backup", backup_then_change):
                     self.run_mod(api, backup=True)
                 self.assertIn(("read", "var", 0, 500), bench.events)
-                self.assertEqual(("os", "rootfsA", 1000) in bench.events, change == "cid")
+                order = [e[1] for e in bench.events if e[0] == "order"][0]
+                self.assertEqual(order["rootfsA"], "rootfsA" if change == "cid" else "file:rootfsA.img")
 
     def test_stopping_during_the_skills_backup_changes_nothing_on_jibo(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self)
@@ -476,7 +508,7 @@ class ModTests(unittest.TestCase):
         self.addCleanup(beep_dfu.STOP.clear)
         with self.assertRaisesRegex(RuntimeError, "Nothing on Jibo was changed"):
             self.run_mod(api, backup=True)
-        self.assertEqual(bench.names(), ["offer"])
+        self.assertEqual(bench.names(), ["offer", "offer"])
 
 
 class PackageTests(unittest.TestCase):
@@ -561,7 +593,7 @@ class SlowModeTests(unittest.TestCase):
                 return Path(path)
 
         self.emmc = Emmc()
-        layout = {name: {"first_lba": 100 * i, "size_bytes": 512 * i, "last_lba": 0}
+        layout = {name: {"first_lba": 100 * i, "size_bytes": 512 * max(i, 2), "last_lba": 0}  # equal root slots
                   for i, name in enumerate(("rootfsA", "rootfsB", "services", "var", "skills"), 1)}
         blocks = types.ModuleType("jibo_blocks")
         blocks.write_changed_blocks = lambda device, reference, edited, directory, log: (
@@ -585,9 +617,11 @@ class SlowModeTests(unittest.TestCase):
         result = beep_dfu.slow(self.api, "mod", dict(ModTests.WIFI, backup=True, slow=True))
         self.assertEqual(self.emmc.reads, ["Reading " + n + " in slow mode" for n in
                                            ("rootfsA", "rootfsB", "services", "var", "skills")])  # nothing read twice
-        self.assertEqual(bench.events[1:], [
-            ("edit-var", "live-var", "Home", "hunter22"), ("os", "file:rootfsA.img", 512), ("os", "file:rootfsB.img", 1024),
-            ("build", "services.tar"), ("install", "slow:300"), ("write-var", 400, "var.img", "live-var|bench")])
+        self.assertEqual(bench.events[2:], [
+            ("edit-var", "live-var", "Home", "hunter22"), ("order", {"rootfsA": "file:rootfsA.img", "rootfsB": "file:rootfsB.img"}),
+            ("build", "os.tar", 1024, "rootfs", 16384), ("build", "services.tar", 1536, "services", 8192),
+            ("install", "slow:200", "rootfs-image"), ("install", "slow:100", "rootfs-image"),
+            ("install", "slow:300", "services-image"), ("write-var", 400, "var.img", "live-var|bench")])
         record = json.loads((Path(result["backup_folder"]) / "slow-backup.json").read_text())
         self.assertEqual(list(record["partitions"]), ["rootfsA", "rootfsB", "services", "var", "skills"])
         self.assertFalse([call for call in self.api.calls if call[0] == "enter"])

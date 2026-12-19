@@ -10,7 +10,7 @@ run as a separate program so the app itself never needs administrator rights.
   beep_dfu.py wifi            RCM -> DFU if needed, then save a Wi-Fi network like the toolkit's Configure Wi-Fi.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
   beep_dfu.py mod             Mod Jibo: {"backup", "ssid", "password", "open"} on stdin. Optional full backup, then
-                              5x1's services (BEnch) over USB, and in one var edit: mode normal (a Jibo that was
+                              5x1's system and services (BEnch) over USB, and in one var edit: mode normal (a Jibo that was
                               never set up stays in setup mode and also gets BEam), Wi-Fi, and BEaker for updates.
                               The owner then runs a software update from Settings (or the setup screens).
 
@@ -272,7 +272,7 @@ def mod(api, request):
     presence = Presence(api.devices).start()
     try:
         port = robot(api)
-        services = fetch_package(offer("services"), packages_folder(api), "5x1's services")
+        system, services = bench_packages(api)
         if request.get("backup"):
             saved = backup(api, {"skills": True}, port)
             if saved["skills"] == "stopped":
@@ -282,7 +282,7 @@ def mod(api, request):
         if saved and not presence.intact():
             print("Jibo was unplugged or restarted since the backup, so BEep reads him again.", flush=True)
             saved = dict(saved, images={})
-        result = install_5x1(api, FastJibo(api, port), wifi, saved, services)
+        result = install_5x1(api, FastJibo(api, port), wifi, saved, system, services)
     finally:
         presence.stop()
         wifi = None
@@ -292,8 +292,10 @@ def mod(api, request):
 # -- Mod Jibo: 5x1 over USB (toolkit jibo_bench) ------------------------------------------------------
 
 BEAKER = "https://joap.5x1.com"  # 5x1's update server; Jibo asks it the same question for his own updates
-OLD_SYSTEM = ("This Jibo's system software is too old for BEep to install 5x1 over USB. Nothing on Jibo was changed. "
-              "To convert him, use Enter int-developer and Set Wi-Fi network, then Convert to 5x1.")
+LAYOUT = ("This Jibo's storage isn't laid out like the Jibos BEep knows, so BEep won't install 5x1 on him. "
+          "Nothing on Jibo was changed.")
+PARTWAY = ("BEep stopped partway through installing 5x1. Put Jibo back in RCM mode and run Mod Jibo again to finish. "
+           "Until then he may not start.\n\nDetails: ")
 NO_SETUP = ("This Jibo was never set up, so he also needs 5x1's setup screens, and the USB program BEep started on him "
             "can't add them. Nothing on Jibo was changed. Update BEep, put Jibo back in RCM mode and try again.")
 NO_SETUP_SLOW = ("This Jibo was never set up, so he also needs 5x1's setup screens. In slow mode BEep can only add them "
@@ -338,6 +340,12 @@ def offer(subsystem, base=None):
                            ". Nothing on Jibo was changed. Update BEep and try again.")
     return {"subsystem": subsystem, "version": found.get("toVersion"), "path": path, "sha1": sha1,
             "sha256": sha256, "length": length, "base": base}
+
+
+def bench_packages(api):
+    """BEnch as a whole: 5x1's system (os) and services, downloaded and checked."""
+    return (fetch_package(offer("os"), packages_folder(api), "5x1's system"),
+            fetch_package(offer("services"), packages_folder(api), "5x1's services"))
 
 
 def packages_folder(api):
@@ -405,11 +413,12 @@ def read_partition(device, size, path):
 
 class FastJibo:
     """Jibo in the RAM loader. With its block mailbox every write is changed blocks; an older loader can only
-    write whole partitions, so services and var are written whole (each read back) and BEam can't be added."""
+    write whole partitions, so the system, services and var are written whole (each read back) and BEam can't
+    be added."""
     slow = False
 
     def __init__(self, api, port):
-        self.api, self.port, self.dfu_util, self.state, self.systems = api, port, api.tool("dfu-util"), None, None
+        self.api, self.port, self.dfu_util, self.state = api, port, api.tool("dfu-util"), None
         _, _, self.tag, listing = api._dfu_context(port, self.dfu_util, include_output=True)
         self.sizes = {name: item.get("size_bytes") for name, item in api.available_backup_partitions(port)[2].items()}
         self.blocks = block_mailbox(port, listing, self.dfu_util)
@@ -427,24 +436,16 @@ class FastJibo:
         return Path(self.state["before"])
 
     def system(self, slot):
-        import jibo_bench
-        if self.blocks:
-            return self.device(slot)
-        if self.systems is None:
-            saved = self.api.backup_partitions(("rootfsA", "rootfsB"), self.port)
-            if saved.get("status") != "backup complete":
-                raise RuntimeError("BEep couldn't read Jibo's system software. Nothing on Jibo was changed.")
-            self.systems = {item["name"]: item["image"] for item in saved.get("partitions", ())}
-        return jibo_bench.FileSource(self.systems[slot])
+        return self.device(slot)  # None without the mailbox: a whole slot isn't read just to pick the write order
 
-    def write_services(self, image):
+    def write(self, name, image, label):
         import jibo_bench
         if self.blocks:
-            return jibo_bench.install_image(self.device("services"), image, log=say)
-        say("This Jibo's USB program writes whole partitions, so BEep writes all of the services and reads them back.")
-        result = self.api.flash_images({"services": str(image)}, port=self.port, confirmation=lambda plan: True)
+            return jibo_bench.install_image(self.device(name), image, log=say, label=label)
+        say("This Jibo's USB program writes whole partitions, so BEep writes all of 5x1's " + label + " and reads it back.")
+        result = self.api.flash_images({name: str(image)}, port=self.port, confirmation=lambda plan: True)
         if result.get("status") != "verified":
-            raise RuntimeError("5x1's services were not installed: " + str(result.get("status")))
+            raise RuntimeError("5x1's " + label + " didn't install: " + str(result.get("status")))
         return result
 
     def write_var(self, before, edited, directory):
@@ -486,21 +487,28 @@ class SlowJibo:
     def system(self, slot):
         return self.device(slot)
 
-    def write_services(self, image):
+    def write(self, name, image, label):
         import jibo_bench
-        return jibo_bench.install_image(self.device("services"), image, log=say)
+        return jibo_bench.install_image(self.device(name), image, log=say, label=label)
 
     def write_var(self, before, edited, directory):
         import jibo_blocks
         return jibo_blocks.write_changed_blocks(self.device("var").device, before, edited, directory, log=say)
 
 
-def install_5x1(api, jibo, wifi, saved, services):
-    """After the backup: one var edit (mode, Wi-Fi, BEaker), a check that his system can run BEnch, BEam for a
-    Jibo that was never set up, then the writes: BEam, services, var last. Nothing is written until every
-    download, image and check is done. Backup images replace reads only while still valid (same robot,
-    unchanged file)."""
+def install_5x1(api, jibo, wifi, saved, system, services):
+    """After the backup: one var edit (mode, Wi-Fi, BEaker), BEam for a Jibo that was never set up, BEnch's system
+    and services built locally, then the writes: BEam, the system into both root slots (the one he probably boots
+    last), services, var last. Nothing is written until every download, image and check is done. Backup images
+    replace reads only while still valid (same robot, unchanged file).
+
+    Both slots get the same system, like the factory flash and the state Jibo's own updater ends in (it copies
+    the new slot over the old one). The slot choice (U-Boot's activeroot) lives in eMMC boot1, which the USB
+    loader can't reach, so it isn't changed: whichever slot he boots holds the new system."""
     import jibo_bench as bench
+    if not jibo.sizes.get("rootfsA") or jibo.sizes.get("rootfsA") != jibo.sizes.get("rootfsB") or \
+            not jibo.sizes.get("services") or not jibo.sizes.get("var"):
+        raise RuntimeError(LAYOUT)
     directory = Path(api._new_operation_dir(None, "mod-jibo"))
     copies_before = set(api.BACKUP_ROOT.glob("var-backup-*")) if api.BACKUP_ROOT.is_dir() else set()
     images, checked = (saved or {}).get("images") or {}, {}
@@ -521,12 +529,8 @@ def install_5x1(api, jibo, wifi, saved, services):
     say("Setting Jibo's mode, Wi-Fi network and update server…")
     var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
-    for slot in ("rootfsA", "rootfsB"):
-        version = bench.os_version(bench.FileSource(reference(slot)) if reference(slot) else jibo.system(slot),
-                                   jibo.sizes[slot])
-        say("System software in {}: {}".format(slot, ".".join(map(str, version)) if version else "unknown"))
-        if not version or version < bench.MIN_OS:
-            raise RuntimeError(OLD_SYSTEM)
+    order = bench.write_order({slot: bench.FileSource(reference(slot)) if reference(slot) else jibo.system(slot)
+                               for slot in bench.SLOTS})
     beam = {}
     if var["oobe"]:
         if jibo.device("skills") is None:
@@ -534,17 +538,25 @@ def install_5x1(api, jibo, wifi, saved, services):
         if jibo.slow and not reference("skills"):
             raise RuntimeError(NO_SETUP_SLOW)
         beam = {name: fetch_package(offer(name), packages_folder(api), "5x1's " + name) for name in bench.BEAM}
+    say("Building 5x1's system…")
+    system_image = bench.build_image(system, directory / "system.img", directory / "build", size=jibo.sizes["rootfsA"],
+                                     label="rootfs", inode_ratio=16384)
     say("Building 5x1's services…")
-    image = bench.build_image(services, directory / "services.img", directory / "build",
-                              size=jibo.sizes.get("services") or bench.SERVICES_SIZE)
-    if beam:
+    image = bench.build_image(services, directory / "services.img", directory / "build", size=jibo.sizes["services"])
+    if beam:  # first: it can still refuse (a partition that wasn't shut down cleanly) before anything is written
         say("Adding 5x1's skills and setup screens…")
         bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
                               reference=reference("skills"), log=say)
-    say("Installing 5x1's services…")
-    services_result = jibo.write_services(image)
-    say("Saving Jibo's mode, Wi-Fi network and update server…")
-    jibo.write_var(before, edited, directory)
+    try:
+        for number, slot in enumerate(order, 1):
+            say("Installing 5x1's system ({} of 2)…".format(number))
+            jibo.write(slot, system_image, "system")
+        say("Installing 5x1's services…")
+        services_result = jibo.write("services", image, "services")
+        say("Saving Jibo's mode, Wi-Fi network and update server…")
+        jibo.write_var(before, edited, directory)
+    except Exception as exc:
+        raise RuntimeError(PARTWAY + str(exc)) from exc
     # Verified: drop the working copies and downloads (the backup, if one was made, stays).
     for folder in [directory, packages_folder(api)] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
         shutil.rmtree(folder, ignore_errors=True)
@@ -637,12 +649,12 @@ def slow(api, command, request):
                     "startup_fixed": bool(edit["rtm2_wifi_startup_adjusted"] or edit["wifi_server_check_hook_added"])}
         return slow_var_edit(api, change)
     emmc, layout = slow_emmc(api)  # mod: one chip for the backup and the writes
-    services = fetch_package(offer("services"), packages_folder(api), "5x1's services")
+    system, services = bench_packages(api)
     saved = slow_backup(api, {"skills": True}, emmc, layout) if request.get("backup") else None
     if saved and saved["skills"] == "stopped":
         raise RuntimeError("Stopped during the skills backup. The system backup is saved in " + saved["folder"] +
                            ". Nothing on Jibo was changed.")
-    result = install_5x1(api, SlowJibo(api, emmc, layout), wifi, saved, services)
+    result = install_5x1(api, SlowJibo(api, emmc, layout), wifi, saved, system, services)
     return dict(result, backup_folder=saved["folder"] if saved else None)
 
 
