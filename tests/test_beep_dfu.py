@@ -342,14 +342,15 @@ class FakeBench:
         rpc = types.ModuleType("jibo_block_rpc")
         rpc.available = lambda listing: self.mailbox and "name=" in listing
 
-        class Device:
-            def __init__(self, port, name):
+        class BlockRpc:
+            def __init__(self, transport, name):
                 self.name = name
 
             def read(self, offset, length):
                 events.append(("read", self.name, offset, length))
                 return b"v" * length
-        rpc.Device = Device
+        rpc.BlockRpc = BlockRpc
+        rpc.DfuUtil = lambda port, dfu_util: (port, dfu_util)
         patchers = [unittest.mock.patch.dict(sys.modules, {"jibo_bench": bench, "jibo_blocks": blocks,
                                                            "jibo_block_rpc": rpc}),
                     unittest.mock.patch.object(beep_dfu, "offer", lambda name: events.append(("offer", name)) or

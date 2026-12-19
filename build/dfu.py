@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DFU = ROOT / "dfu" / "toolkit"
 WORK = ROOT / ".build"
 TOOLKIT = "https://github.com/Jibo-Revival-Group/Jibo-DFU-Mod-Toolkit.git"
-TOOLKIT_COMMIT = "b79ebad24f3a60c787681d3c36e2072caabd6c3b"
+TOOLKIT_COMMIT = "7420852106346d03a5b7c7b43b0e4946aee4b737"
 SOURCES = {  # the DFU Mod Toolkit's pinned versions
     "libusb": ("https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2",
                "ffaa41d741a8a3bee244ac8e54a72ea05bf2879663c098c82fc5757853441575"),

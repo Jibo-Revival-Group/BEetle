@@ -384,7 +384,7 @@ def fetch_package(item, folder, label):
     return target
 
 
-def block_mailbox(port, listing):
+def block_mailbox(port, listing, dfu_util):
     """The RAM loader's block mailbox (one device per partition), or None when this loader has none."""
     try:
         import jibo_block_rpc
@@ -392,7 +392,8 @@ def block_mailbox(port, listing):
         return None
     if not jibo_block_rpc.available(listing):
         return None
-    return lambda name: jibo_block_rpc.Device(port, name)  # assumed host API: a device per partition
+    transport = jibo_block_rpc.DfuUtil(port, dfu_util)
+    return lambda name: jibo_block_rpc.BlockRpc(transport, name)
 
 
 def read_partition(device, size, path):
@@ -411,7 +412,7 @@ class FastJibo:
         self.api, self.port, self.dfu_util, self.state, self.systems = api, port, api.tool("dfu-util"), None, None
         _, _, self.tag, listing = api._dfu_context(port, self.dfu_util, include_output=True)
         self.sizes = {name: item.get("size_bytes") for name, item in api.available_backup_partitions(port)[2].items()}
-        self.blocks = block_mailbox(port, listing)
+        self.blocks = block_mailbox(port, listing, self.dfu_util)
 
     def unique(self):
         return self.api._has_unique_device_tag(self.tag)
