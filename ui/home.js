@@ -63,7 +63,7 @@ const est = (bytes, slow) => modflow.estimate(bytes, beetle.platform, slow);
 const TOOLS = {
     mod: {
         title: 'Mod Jibo', go: 'Mod Jibo', usb: true,
-        text: "Puts 5x1 on Jibo over USB: an optional backup first, then 5x1's system, your Wi-Fi network and 5x1's update server. His memories stay. Afterwards Jibo finishes with a software update. Jibo must be in RCM mode on USB.",
+        text: "Puts 5x1 on Jibo over USB: an optional backup first, then all of 5x1 and your Wi-Fi network. His memories stay. Jibo must be in RCM mode on USB.",
         busy: 'Putting 5x1 on Jibo… keep him plugged in.'
     },
     convert: {
