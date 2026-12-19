@@ -1,13 +1,143 @@
---- a/src/main.c	2026-11-12 22:23:33.652285954 +0000
-+++ b/src/main.c	2026-11-12 22:23:33.652357092 +0000
-@@ -408,6 +408,10 @@
+diff -ruN a/src/beetle_usb.h b/src/beetle_usb.h
+--- a/src/beetle_usb.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/beetle_usb.h	2026-12-19 17:51:59.494866702 +0000
+@@ -0,0 +1,42 @@
++/* BEetle: on Windows dfu-util tries libusb's WinUSB backend first, then UsbDk. */
++#ifndef BEETLE_USB_H
++#define BEETLE_USB_H
++
++#include <string.h>
++
++/* Set once dfu-util has switched to UsbDk (Windows only). */
++extern int beetle_usbdk;
++
++/* JIBO_USB_BACKEND=usbdk skips WinUSB. The WinUSB loader binds WinUSB by itself; UsbDk's redirect
++ * of a driverless device cycles its port (daynix/UsbDk#124), so it is only the fallback. */
++static inline int beetle_usbdk_wanted(const char *backend)
++{
++	return backend != NULL && strcmp(backend, "usbdk") == 0;
++}
++
++/* The last pass: UsbDk on Windows, the only one elsewhere. Earlier passes stay quiet. */
++#ifdef _WIN32
++#define BEETLE_FINAL_PASS beetle_usbdk
++#else
++#define BEETLE_FINAL_PASS 1
++#endif
++
++static inline const char *beetle_last_port(const char *path)
++{
++	const char *last = strrchr(path, '.');
++
++	if (last == NULL)
++		last = strrchr(path, '-');
++	return last != NULL ? last + 1 : path;
++}
++
++/* --path comes from the toolkit's UsbDk listing ("filter-port"); libusb's WinUSB backend numbers
++ * buses differently, so on WinUSB only the hub port number is compared. */
++static inline int beetle_path_matches(const char *path, const char *wanted, int exact)
++{
++	if (exact)
++		return strcmp(path, wanted) == 0;
++	return strcmp(beetle_last_port(path), beetle_last_port(wanted)) == 0;
++}
++
++#endif
+diff -ruN a/src/dfu_util.c b/src/dfu_util.c
+--- a/src/dfu_util.c	2021-08-28 09:58:29.000000000 +0000
++++ b/src/dfu_util.c	2026-12-19 17:52:11.527420697 +0000
+@@ -34,6 +34,7 @@
+ #include <libusb.h>
+ 
+ #include "portable.h"
++#include "beetle_usb.h"
+ #include "dfu.h"
+ #include "usb_dfu.h"
+ #include "dfu_file.h"
+@@ -320,9 +321,10 @@
+ 
+ 				ret = libusb_open(dev, &devh);
+ 				if (ret) {
+-					warnx("Cannot open DFU device %04x:%04x found on devnum %i (%s)",
+-					      desc->idVendor, desc->idProduct, libusb_get_device_address(dev),
+-					      libusb_error_name(ret));
++					if (BEETLE_FINAL_PASS)	/* BEetle: the WinUSB pass is retried with UsbDk */
++						warnx("Cannot open DFU device %04x:%04x found on devnum %i (%s)",
++						      desc->idVendor, desc->idProduct, libusb_get_device_address(dev),
++						      libusb_error_name(ret));
+ 					break;
+ 				}
+ 				if (intf->iInterface != 0)
+@@ -435,7 +437,7 @@
+ 		struct libusb_device_descriptor desc;
+ 		struct libusb_device *dev = list[i];
+ 
+-		if (match_path != NULL && strcmp(get_path(dev),match_path) != 0)
++		if (match_path != NULL && !beetle_path_matches(get_path(dev), match_path, BEETLE_FINAL_PASS))
+ 			continue;
+ 		if (libusb_get_device_descriptor(dev, &desc))
+ 			continue;
+diff -ruN a/src/main.c b/src/main.c
+--- a/src/main.c	2021-07-05 12:11:49.000000000 +0000
++++ b/src/main.c	2026-12-19 17:52:11.526779262 +0000
+@@ -44,8 +44,10 @@
+ #include "dfu_load.h"
+ #include "dfu_util.h"
+ #include "dfuse.h"
++#include "beetle_usb.h"
+ 
+ int verbose = 0;
++int beetle_usbdk = 0;
+ 
+ struct dfu_if *dfu_root = NULL;
+ 
+@@ -408,6 +410,11 @@
  	ret = libusb_init(&ctx);
  	if (ret)
  		errx(EX_IOERR, "unable to initialize libusb: %s", libusb_error_name(ret));
 +#ifdef _WIN32
-+	/* BEetle: use the signed UsbDk driver so no per-device driver install is needed. */
-+	libusb_set_option(ctx, LIBUSB_OPTION_USE_USBDK);
++	beetle_usbdk = beetle_usbdk_wanted(getenv("JIBO_USB_BACKEND"));
++	if (beetle_usbdk)
++		libusb_set_option(ctx, LIBUSB_OPTION_USE_USBDK);
 +#endif
  
  	if (verbose > 2) {
  #if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000106
+@@ -418,6 +425,18 @@
+ 	}
+ probe:
+ 	probe_devices(ctx);
++#ifdef _WIN32
++	if (dfu_root == NULL && !beetle_usbdk) {
++		/* BEetle: a loader without MS OS 2.0 descriptors has no driver; only UsbDk opens it. */
++		beetle_usbdk = 1;
++		libusb_exit(ctx);
++		ret = libusb_init(&ctx);
++		if (ret)
++			errx(EX_IOERR, "unable to initialize libusb: %s", libusb_error_name(ret));
++		libusb_set_option(ctx, LIBUSB_OPTION_USE_USBDK);
++		goto probe;
++	}
++#endif
+ 
+ 	if (mode == MODE_LIST) {
+ 		list_dfu_interfaces();
+@@ -699,13 +718,14 @@
+ 			errx(EX_USAGE, "Transfer size must be specified");
+ 	}
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(_WIN32)
+ 	/* limited to 4k in libusb Linux backend */
+-	if ((int)transfer_size > 4096) {
++	/* BEetle: and in its WinUSB backend; UsbDk has no such limit */
++	if ((int)transfer_size > 4096 && !beetle_usbdk) {
+ 		transfer_size = 4096;
+ 		printf("Limited transfer size to %i\n", transfer_size);
+ 	}
+-#endif /* __linux__ */
++#endif /* __linux__ || _WIN32 */
+ 
+ 	if (transfer_size < dfu_root->bMaxPacketSize0) {
+ 		transfer_size = dfu_root->bMaxPacketSize0;
