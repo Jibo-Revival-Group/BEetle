@@ -4,9 +4,10 @@ run as a separate program so the app itself never needs administrator rights.
   beep_dfu.py status          one JSON line: {"robots": [{"port", "state"}], "usb_helper_needed": bool}
   beep_dfu.py int-developer   RCM -> DFU if needed, set int-developer and install the boot-screen Wi-Fi/IP
                               status. No backup is kept (a var copy made for the write is deleted after it verifies).
-  beep_dfu.py backup          RCM -> DFU if needed, then back up to ~/Jibo-Backups: the system partitions as one
-                              set, then skills as a second set unless stdin says {"skills": false}. A later
-                              "stop" line on stdin ends the skills read; the system set stays.
+  beep_dfu.py backup          RCM -> DFU if needed, then back up to one .j5b file (Jibo 5x1 Backup, the toolkit's
+                              docs/j5b.md) in ~/Jibo-Backups/<robot>/: the system partitions first, then skills
+                              (his memories, photos and skills) unless stdin says {"skills": false}. A later
+                              "stop" line on stdin ends the skills read; the system part stays saved.
   beep_dfu.py wifi            RCM -> DFU if needed, then save a Wi-Fi network like the toolkit's Configure Wi-Fi.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
   beep_dfu.py mod             Mod Jibo: {"backup", "ssid", "password", "open"} on stdin. Optional full backup, then
@@ -222,7 +223,8 @@ def wifi(api, request):
 
 
 def has_full_backup(api, port):
-    """True when a complete backup set of this exact robot (eMMC CID tag) that includes var is saved."""
+    """True when a complete backup of this exact robot (eMMC CID tag) that includes var is saved: a .j5b or an
+    older backup set (the toolkit lists both)."""
     _, _, tag = api._dfu_context(port, api.tool("dfu-util"))
     return api._has_unique_device_tag(tag) and any(
         entry.get("device_tag") == tag and entry.get("state") == "complete" and
@@ -231,37 +233,163 @@ def has_full_backup(api, port):
 
 
 def backup(api, request=None, port=None):
-    """The system partitions first, as one complete backup set, then skills (about 70% of the time) as a set
-    of its own unless the user chose not to, so stopping during skills still leaves the essentials restorable."""
+    """One .j5b: the system partitions first, then skills (about 70% of the time) unless the owner left it out,
+    so stopping during skills still leaves the system part saved and restorable."""
     request = request or {}
     port = port or robot(api)
     _, tag, available = api.available_backup_partitions(port)
-    result = api.backup_partitions(tuple(name for name in available if name != "skills"), port)
-    if result.get("status") != "backup complete":
-        raise RuntimeError("The backup did not finish: " + str(result.get("message") or result.get("status")))
-    folder = Path(result["manifest"]).parent
-    saved = {"status": result["status"], "folder": str(folder), "skills": "not chosen", "images": _images(result, tag)}
-    if "skills" in available and request.get("skills", True) and not STOP.is_set():
-        out = folder.parent / (folder.name + "-skills")
-        print("BEEP_STAGE skills", flush=True)  # BEep offers Stop from here on
-        try:
-            with stoppable():
-                skills = api.backup_partitions(("skills",), port, out=out)
-        except Exception:
-            if not STOP.is_set():
-                raise
-            shutil.rmtree(out, ignore_errors=True)
-            return dict(saved, skills="stopped")
-        if skills.get("status") != "backup complete":
-            raise RuntimeError("The skills backup did not finish: " + str(skills.get("message") or skills.get("status")))
-        saved.update(skills="saved", skills_folder=str(out))
-        saved["images"].update(_images(skills, tag))
+    fast = fast_reader(api, port)
+    return save_backup(api, tag, available, request, fast_stage(api, port, fast, available) if fast else
+                       dfu_stage(api, port))
+
+
+def fast_reader(api, port):
+    """The toolkit's fast USB reader (jibo_fast_read) when this toolkit and loader have it, else None."""
+    try:
+        import jibo_fast_read
+    except ImportError:
+        return None
+    _, _, _, listing = api._dfu_context(port, api.tool("dfu-util"), include_output=True)
+    return jibo_fast_read if jibo_fast_read.available(listing) else None
+
+
+def _stopped(*_):
+    """The fast reader's progress callback: ends the skills read when the owner pressed Stop."""
+    if STOP.is_set() and _stage["stoppable"]:
+        raise RuntimeError("Stopped.")
+
+
+def _pack(api, writer, name, image, sha256=None):
+    import jibo_j5b
+    say("Saving " + name + " into the backup…")
+    if jibo_j5b.pack_file(writer, name, image) != (sha256 or writer.partitions[-1]["sha256"]):
+        raise RuntimeError("The copy of " + name + " changed on this computer before BEep saved it. Try the backup again.")
+    return api.robot_name_from_var_image(image) if name == "var" else None
+
+
+def dfu_stage(api, port):
+    """Today's DFU reads: the toolkit reads into a temporary backup set, then each image goes into the .j5b
+    (empty blocks found here) and the temporary copy is deleted."""
+    def stage(writer, names, work):
+        result = api.backup_partitions(tuple(names), port, out=work)
+        if result.get("status") != "backup complete":
+            raise RuntimeError("The backup did not finish: " + str(result.get("message") or result.get("status")))
+        found = [_pack(api, writer, item["name"], item["image"], item["sha256"]) for item in result["partitions"]]
+        return next((name for name in found if name), None)
+    return stage
+
+
+def fast_stage(api, port, fast, available):
+    """The fast USB reader streams each partition straight into the .j5b, its empty blocks already marked.
+    var is also kept as a temporary image to read Jibo's name from. When the fast read turns out not to work
+    here before sending anything, the rest is read the regular way."""
+    def stage(writer, names, work):
+        robot_name = None
+        Path(work).mkdir(parents=True, exist_ok=True)
+        for index, name in enumerate(names):
+            size = available[name]["size_bytes"]
+            say("Reading " + name + "…")
+            sink = writer.begin(name, size)
+            try:
+                with (Path(work) / "var.img").open("wb") if name == "var" else nullcontext() as copy:
+                    def tee(kind, offset, value):
+                        sink(kind, offset, value)
+                        copy.write(value) if kind == "data" else copy.seek(value, 1)
+                    digest = fast.read_partition(port, name, 0, size // fast.BLOCK, tee if copy else sink,
+                                                 progress=_stopped)
+                    if copy:
+                        copy.truncate()
+            except fast.FastReadUnavailable as exc:
+                writer.abandon()
+                say("The fast USB read isn't available (" + str(exc) + "), so BEep reads the rest the regular way.")
+                return dfu_stage(api, port)(writer, names[index:], Path(work) / "dfu") or robot_name
+            if writer.end() != digest:
+                raise RuntimeError("The backup of " + name + " didn't match what Jibo sent. Try the backup again.")
+            if name == "var":
+                robot_name = api.robot_name_from_var_image(Path(work) / "var.img")
+        return robot_name
+    return stage
+
+
+def save_backup(api, tag, available, request, stage):
+    """Write Jibo-Backups/<robot>/<UTC time>.j5b through stage(writer, names, work folder) -> robot name or None:
+    system partitions first, then skills unless left out. Returns where it is and how much smaller it is."""
+    import jibo_j5b
+    created = api._utc_now()
+    system = [name for name in available if name != "skills"]
+    skills = "skills" in available and request.get("skills", True)
+    stamp = api._backup_folder_stamp(created) + ".j5b"
+    path = api._robot_backup_dir(api.backup_folder_label(api.saved_robot_name(tag), tag)) / stamp
+    writer = jibo_j5b.Writer(path, {
+        "kind": "jibo-5x1-backup", "created_utc": created, "device_tag": tag, "beep_version": request.get("version"),
+        "layout": [{"name": name, "size_bytes": item.get("size_bytes"), "first_lba": item.get("first_lba"),
+                    "last_lba": item.get("last_lba")} for name, item in available.items()],
+        "planned": system + (["skills"] if skills else [])})
+    work, outcome, failure = Path(api._new_operation_dir(None, ".beep-reading")), "not chosen", None
+    try:
+        robot_name = stage(writer, system, work / "system")
+        if skills and not STOP.is_set():
+            print("BEEP_STAGE skills", flush=True)  # BEep offers Stop from here on
+            try:
+                with stoppable():
+                    stage(writer, ["skills"], work / "skills")
+                outcome = "saved"
+            except Exception as exc:
+                writer.abandon()
+                outcome, failure = "stopped", None if STOP.is_set() else exc
+    except BaseException:
+        writer.close()
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if robot_name and api.backup_folder_label(robot_name, tag) != path.parent.name:
+        path = api._robot_backup_dir(api.backup_folder_label(robot_name, tag)) / stamp
+    path = writer.finish(path, status="complete" if outcome != "stopped" else "stopped", robot_name=robot_name)
+    path.chmod(0o600)
+    api._chown_to_invoking_user(path)
+    try:
+        (writer.path.parent).rmdir()  # the folder named before var gave his name, when it stayed empty
+    except OSError:
+        pass
+    saved = {"status": "backup complete", "file": str(path), "folder": str(path.parent), "skills": outcome,
+             "bytes": path.stat().st_size, "full_bytes": sum(item["size"] for item in writer.partitions),
+             "images": {item["name"]: {"j5b": str(path), "sha256": item["sha256"], "device_tag": tag}
+                        for item in writer.partitions}}
+    if failure:
+        raise RuntimeError("The backup of his memories, photos and skills didn't finish. His system is saved in " +
+                           str(path) + ".\n\nDetails: " + str(failure)) from failure
     return saved
 
 
-def _images(result, tag):
-    return {item["name"]: {"image": item["image"], "sha256": item["sha256"], "device_tag": tag}
-            for item in result.get("partitions", ()) if item.get("image") and item.get("sha256")}
+def backup_source(item, name):
+    """A saved partition (a .j5b's, or an image in an older backup set) as read(offset, length)."""
+    import jibo_bench
+    if item.get("j5b"):
+        import jibo_j5b
+        return jibo_j5b.Reader(item["j5b"]).source(name)
+    return jibo_bench.FileSource(item["image"])
+
+
+def backup_unchanged(api, item, name):
+    """The saved partition still has the SHA-256 it was saved with."""
+    if item.get("j5b"):
+        import jibo_j5b
+        try:
+            reader = jibo_j5b.Reader(item["j5b"])
+        except jibo_j5b.J5bError:
+            return False
+        return reader.partitions.get(name, {}).get("sha256") == item["sha256"] and reader.verify(name)
+    return Path(item["image"]).is_file() and api.images.sha256_file(item["image"]) == item["sha256"]
+
+
+def backup_file(item, name, directory):
+    """The saved partition as an image file (a .j5b's is unpacked into directory and checked)."""
+    if item.get("j5b"):
+        import jibo_j5b
+        image = Path(directory) / ("backup-" + name + ".img")
+        jibo_j5b.Reader(item["j5b"]).expand(name, image)
+        return image
+    return Path(item["image"])
 
 
 def mod(api, request):
@@ -274,11 +402,11 @@ def mod(api, request):
         port = robot(api)
         system, services = bench_packages(api)
         if request.get("backup"):
-            saved = backup(api, {"skills": True}, port)
+            saved = backup(api, {"skills": True, "version": request.get("version")}, port)
             if saved["skills"] == "stopped":
-                raise RuntimeError("Stopped during the skills backup. The system backup is saved in " + saved["folder"] +
-                                   ". Nothing on Jibo was changed. To finish, put Jibo back in RCM mode and run Mod "
-                                   "Jibo again (you can skip the backup).")
+                raise RuntimeError("Stopped during the backup of his memories, photos and skills. His system is saved "
+                                   "in " + saved["file"] + ". Nothing on Jibo was changed. To finish, put Jibo back in "
+                                   "RCM mode and run Mod Jibo again (you can skip the backup).")
         if saved and not presence.intact():
             print("Jibo was unplugged or restarted since the backup, so BEep reads him again.", flush=True)
             saved = dict(saved, images={})
@@ -286,7 +414,12 @@ def mod(api, request):
     finally:
         presence.stop()
         wifi = None
-    return dict(result, backup_folder=saved["folder"] if saved else None)
+    return dict(result, **backup_summary(saved))
+
+
+def backup_summary(saved):
+    return {"backup_folder": saved["folder"] if saved else None, "backup_file": saved and saved.get("file"),
+            "backup_bytes": saved and saved.get("bytes"), "backup_full_bytes": saved and saved.get("full_bytes")}
 
 
 # -- Mod Jibo: 5x1 over USB (toolkit jibo_bench) ------------------------------------------------------
@@ -514,23 +647,23 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     images, checked = (saved or {}).get("images") or {}, {}
 
     def reference(name):
+        """The backup's copy of a partition as read(offset, length), or None to read Jibo instead."""
         if name not in checked:
             item = images.get(name)
             checked[name] = bool(item) and item["device_tag"] == jibo.tag and jibo.unique() and \
-                Path(item["image"]).is_file() and api.images.sha256_file(item["image"]) == item["sha256"]
+                backup_unchanged(api, item, name)
             if item and not checked[name]:
                 say("The backup of " + name + " doesn't match this Jibo any more, so BEep reads him instead.")
-        return Path(images[name]["image"]) if checked[name] else None
+        return backup_source(images[name], name) if checked[name] else None
 
     if reference("var"):
         say("Using the backup BEep just made as the copy of var to edit.")
-    before = reference("var") or jibo.read_var(directory)
+    before = backup_file(images["var"], "var", directory) if reference("var") else jibo.read_var(directory)
     edited = directory / "edited-var.img"
     say("Setting Jibo's mode, Wi-Fi network and update server…")
     var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
-    order = bench.write_order({slot: bench.FileSource(reference(slot)) if reference(slot) else jibo.system(slot)
-                               for slot in bench.SLOTS})
+    order = bench.write_order({slot: reference(slot) or jibo.system(slot) for slot in bench.SLOTS})
     beam = {}
     if var["oobe"]:
         if jibo.device("skills") is None:
@@ -574,37 +707,21 @@ def slow_emmc(api):
 
 
 def slow_backup(api, request, emmc=None, layout=None):
-    """The same partitions, system first, read straight from eMMC and saved as plain partition images with their
-    SHA-256 in slow-backup.json (the toolkit's Restore reads only its own backup sets)."""
+    """The same partitions, system first, read straight from eMMC into the same kind of .j5b."""
     if emmc is None:
         emmc, layout = slow_emmc(api)
-    folder = Path(api._new_operation_dir(prefix="slow-backup"))
-    names = ["rootfsA", "rootfsB", "services", "var"] + (["skills"] if request.get("skills", True) else [])
-    record = {"kind": "beep-slow-backup", "device_tag": emmc.device_tag, "partitions": {}}
-    saved = {"status": "backup complete", "folder": str(folder), "skills": "not chosen", "images": {}}
-    for name in names:
-        extent, image = layout[name], folder / (name + ".img")
-        if name == "skills":
-            if STOP.is_set():
-                break
-            print("BEEP_STAGE skills", flush=True)
-        try:
-            with stoppable() if name == "skills" else nullcontext():
-                emmc.read_to_file(extent["first_lba"], extent["size_bytes"] // 512, image,
-                                  "Reading {} in slow mode".format(name))
-        except Exception:
-            if name != "skills" or not STOP.is_set():
-                raise
-            image.unlink(missing_ok=True)
-            saved["skills"] = "stopped"
-            break
-        digest = api.images.sha256_file(image)
-        record["partitions"][name] = dict(extent, image=image.name, sha256=digest)
-        (folder / "slow-backup.json").write_text(json.dumps(record, indent=2))
-        saved["images"][name] = {"image": str(image), "sha256": digest, "device_tag": emmc.device_tag}
-        if name == "skills":
-            saved["skills"] = "saved"
-    return saved
+
+    def stage(writer, names, work):
+        Path(work).mkdir(parents=True, exist_ok=True)
+        found = None
+        for name in names:
+            extent, image = layout[name], Path(work) / (name + ".img")
+            emmc.read_to_file(extent["first_lba"], extent["size_bytes"] // 512, image, "Reading {} in slow mode".format(name))
+            found = _pack(api, writer, name, image) or found
+            image.unlink()
+        return found
+    names = ("rootfsA", "rootfsB", "services", "var", "skills")
+    return save_backup(api, emmc.device_tag, {name: layout[name] for name in names}, request, stage)
 
 
 def slow_var_edit(api, change):
@@ -650,12 +767,13 @@ def slow(api, command, request):
         return slow_var_edit(api, change)
     emmc, layout = slow_emmc(api)  # mod: one chip for the backup and the writes
     system, services = bench_packages(api)
-    saved = slow_backup(api, {"skills": True}, emmc, layout) if request.get("backup") else None
+    saved = slow_backup(api, {"skills": True, "version": request.get("version")}, emmc, layout) \
+        if request.get("backup") else None
     if saved and saved["skills"] == "stopped":
-        raise RuntimeError("Stopped during the skills backup. The system backup is saved in " + saved["folder"] +
-                           ". Nothing on Jibo was changed.")
+        raise RuntimeError("Stopped during the backup of his memories, photos and skills. His system is saved in " +
+                           saved["file"] + ". Nothing on Jibo was changed.")
     result = install_5x1(api, SlowJibo(api, emmc, layout), wifi, saved, system, services)
-    return dict(result, backup_folder=saved["folder"] if saved else None)
+    return dict(result, **backup_summary(saved))
 
 
 def self_check(api):
@@ -682,6 +800,8 @@ def self_check(api):
     report["mod_jibo"] = jibo_bench.BLOCK == jibo_blocks.BLOCK
     import jibo_images
     report["wifi_screen_files"] = len(jibo_images.boot_network_status_assets())
+    import jibo_j5b  # backups
+    report["j5b_format"] = jibo_j5b.VERSION[0]
     return report
 
 

@@ -10,7 +10,9 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dfu"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "dfu" / "toolkit"))  # jibo_j5b (build/dfu.py toolkit)
 import beep_dfu  # noqa: E402
+import jibo_j5b  # noqa: E402
 
 
 SYSTEM = ("rootfsA", "rootfsB", "services", "var")
@@ -136,8 +138,36 @@ class FakeToolkit:
         return {"status": "verified", "operation_directory": self._operation("boot-network-status")}
 
     def available_backup_partitions(self, port):
-        return port, self.tag, {name: {"size_bytes": size} for name, size in
-                                (("rootfsA", 1000), ("rootfsB", 1000), ("services", 2000), ("var", 500), ("skills", 9000))}
+        return port, self.tag, {name: {"size_bytes": size, "first_lba": i * 100, "last_lba": i * 100 + 9} for i, (name, size) in
+                                enumerate((("rootfsA", 1000), ("rootfsB", 1000), ("services", 2000), ("var", 500), ("skills", 9000)))}
+
+    @staticmethod
+    def _utc_now():
+        return "2026-12-19T10:00:00Z"
+
+    @staticmethod
+    def _backup_folder_stamp(created):
+        return created.replace(":", "-")
+
+    def _robot_backup_dir(self, label):
+        (self.BACKUP_ROOT / label).mkdir(parents=True, exist_ok=True)
+        return self.BACKUP_ROOT / label
+
+    @staticmethod
+    def backup_folder_label(name, tag):
+        return name or "robot-me"
+
+    @staticmethod
+    def saved_robot_name(tag):
+        return None
+
+    @staticmethod
+    def robot_name_from_var_image(image):
+        return "Jibo" if Path(image).read_bytes().startswith(b"backed-up-var") else None
+
+    @staticmethod
+    def _chown_to_invoking_user(path):
+        pass
 
     def flash_images(self, images, port, confirmation):
         self.calls.append(("flash", sorted(images), confirmation({})))
@@ -145,25 +175,24 @@ class FakeToolkit:
 
     stop_during_skills = False
 
-    def backup_partitions(self, partitions, port, out=None):
-        self.calls.append(("backup", partitions, port) + ((Path(out).name,) if out else ()))
-        if out:
-            Path(out).mkdir(parents=True)
-            if self.stop_during_skills:
-                beep_dfu.stop()  # the user presses Stop while skills is being read
-                raise self.DfuError("Command failed: dfu-util")
-            (Path(out) / "skills.img").write_text("backed-up-skills")
-            return {"status": "backup complete", "manifest": str(Path(out) / "backup-set.json"),
-                    "partitions": [{"name": "skills", "image": str(Path(out) / "skills.img"),
-                                    "sha256": hashlib.sha256(b"backed-up-skills").hexdigest()}]}
-        folder = self.BACKUP_ROOT / "Jibo" / ("2026" if "var" in partitions else "system-read")
-        folder.mkdir(parents=True, exist_ok=True)
+    def backup_partitions(self, partitions, port, out):
+        """The toolkit's backup set, read into the temporary folder BEep names; images hold 'backed-up-<name>'
+        then zeros up to the partition size."""
+        self.calls.append(("backup", partitions, port))
+        Path(out).mkdir(parents=True)
+        if self.stop_during_skills and "skills" in partitions:
+            beep_dfu.stop()  # the user presses Stop while skills is being read
+            raise self.DfuError("Command failed: dfu-util")
         saved = []
         for name in partitions:
-            (folder / (name + ".img")).write_text("backed-up-" + name)
-            saved.append({"name": name, "image": str(folder / (name + ".img")),
-                          "sha256": hashlib.sha256(("backed-up-" + name).encode()).hexdigest()})
-        return {"status": "backup complete", "manifest": str(folder / "backup-set.json"), "partitions": saved}
+            image = Path(out) / (name + ".img")
+            image.write_bytes(self.content(name))
+            saved.append({"name": name, "image": str(image), "sha256": hashlib.sha256(image.read_bytes()).hexdigest()})
+        return {"status": "backup complete", "manifest": str(Path(out) / "backup-set.json"), "partitions": saved}
+
+    def content(self, name):
+        size = self.available_backup_partitions(None)[2][name]["size_bytes"]
+        return ("backed-up-" + name).encode().ljust(size, b"\0")
 
 
 class StepsTests(unittest.TestCase):
@@ -206,7 +235,8 @@ class StepsTests(unittest.TestCase):
         system = {"device_tag": "serial-sha256:me", "state": "complete", "partitions": [{"name": "rootfsA"}, {"name": "var"}]}
         for backups, skipped in (([], False), ([dict(system, device_tag="serial-sha256:other")], False),
                                  ([dict(system, partitions=[{"name": "skills"}])], False),
-                                 ([dict(system, state="incomplete")], False), ([system], True)):
+                                 ([dict(system, state="incomplete")], False), ([system], True),
+                                 ([dict(system, layout="j5b", manifest="/b/Jibo/x.j5b")], True)):  # a .j5b, as the toolkit lists it
             api.backups, api.calls = backups, []
             beep_dfu.wifi(api, {"ssid": "Home", "password": "pw", "open": False})
             self.assertEqual(api.calls[-1][-1] == "no-var-copy", skipped, backups)
@@ -216,27 +246,117 @@ class StepsTests(unittest.TestCase):
         beep_dfu.wifi(api, {"ssid": "Cafe", "password": "ignored", "open": True})
         self.assertEqual(api.calls, [("wifi-full", "Cafe", None, True)])
 
-    def test_backup_saves_the_system_set_first_then_skills_as_its_own_set(self):
+    def assert_backup(self, api, result, names):
+        """One .j5b in Jibo-Backups/<his name>/, holding exactly what was read, and no temporary copies left."""
+        path = api.BACKUP_ROOT / "Jibo" / "2026-12-19T10-00-00Z.j5b"
+        self.assertEqual((Path(result["file"]), Path(result["folder"])), (path, path.parent))
+        self.assertEqual(sorted(p.name for p in api.BACKUP_ROOT.rglob("*") if p.is_file()), [path.name])
+        reader = jibo_j5b.Reader(path)
+        self.assertEqual(list(reader.partitions), list(names))
+        for name in names:
+            out = io.BytesIO()
+            reader.expand(name, out)
+            self.assertEqual(out.getvalue(), api.content(name))
+        self.assertEqual((reader.metadata["device_tag"], reader.metadata["beep_version"]), (api.tag, "9.9.9"))
+        self.assertEqual([item["name"] for item in reader.metadata["layout"]], list(SYSTEM[:3]) + ["var", "skills"])
+        self.assertEqual((result["bytes"], result["full_bytes"]),
+                         (path.stat().st_size, sum(len(api.content(name)) for name in names)))
+        return reader
+
+    def test_backup_saves_one_j5b_with_the_system_first_then_skills(self):
         api = FakeToolkit("dfu")
-        result = beep_dfu.backup(api)
-        self.assertEqual(api.calls, [("backup", SYSTEM, "1-2"), ("backup", ("skills",), "1-2", "2026-skills")])
-        self.assertEqual(Path(result["folder"]), api.BACKUP_ROOT / "Jibo" / "2026")
+        result = beep_dfu.backup(api, {"version": "9.9.9"})
+        self.assertEqual(api.calls, [("backup", SYSTEM, "1-2"), ("backup", ("skills",), "1-2")])
         self.assertEqual(result["skills"], "saved")
+        reader = self.assert_backup(api, result, SYSTEM + ("skills",))
+        self.assertEqual((reader.metadata["planned"], reader.index["status"], reader.index["robot_name"]),
+                         (list(SYSTEM) + ["skills"], "complete", "Jibo"))
+        self.assertEqual(result["images"]["skills"], {"j5b": result["file"], "device_tag": api.tag,
+                                                      "sha256": hashlib.sha256(api.content("skills")).hexdigest()})
 
     def test_backup_can_leave_skills_out(self):
         api = FakeToolkit("dfu")
-        result = beep_dfu.backup(api, {"skills": False})
+        result = beep_dfu.backup(api, {"skills": False, "version": "9.9.9"})
         self.assertEqual(api.calls, [("backup", SYSTEM, "1-2")])
         self.assertEqual(result["skills"], "not chosen")
+        self.assertEqual(self.assert_backup(api, result, SYSTEM).metadata["planned"], list(SYSTEM))
 
-    def test_stop_during_skills_keeps_the_system_set_and_drops_the_partial_skills_set(self):
+    def test_stop_during_skills_keeps_the_system_in_the_j5b(self):
         api = FakeToolkit("dfu")
         api.stop_during_skills = True
         self.addCleanup(beep_dfu.STOP.clear)
-        result = beep_dfu.backup(api)
+        result = beep_dfu.backup(api, {"version": "9.9.9"})
         self.assertEqual(result["skills"], "stopped")
-        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var.img").is_file())
-        self.assertFalse((api.BACKUP_ROOT / "Jibo" / "2026-skills").exists())
+        self.assertEqual(self.assert_backup(api, result, SYSTEM).index["status"], "stopped")
+
+    def test_a_failed_skills_read_keeps_the_system_and_says_where(self):
+        api = FakeToolkit("dfu")
+        original = api.backup_partitions
+        def fail_skills(partitions, port, out):
+            if "skills" in partitions:
+                raise api.DfuError("Command failed: dfu-util")
+            return original(partitions, port, out)
+        api.backup_partitions = fail_skills
+        with self.assertRaisesRegex(RuntimeError, "memories, photos and skills didn't finish. His system is saved in .*j5b"):
+            beep_dfu.backup(api, {"version": "9.9.9"})
+        self.assertEqual(list(jibo_j5b.Reader(api.BACKUP_ROOT / "Jibo" / "2026-12-19T10-00-00Z.j5b").partitions), list(SYSTEM))
+
+    def test_a_failed_system_read_leaves_no_backup_file(self):
+        api = FakeToolkit("dfu")
+        api.backup_partitions = lambda *a, **k: {"status": "failed", "message": "USB went away"}
+        with self.assertRaisesRegex(RuntimeError, "USB went away"):
+            beep_dfu.backup(api)
+        self.assertFalse([p for p in api.BACKUP_ROOT.rglob("*") if p.is_file()])
+
+    def fast_reader(self, api, unavailable=()):
+        """A stand-in for the toolkit's jibo_fast_read: 512-byte blocks, empty runs sent as 'zero'."""
+        fast, reads = types.ModuleType("jibo_fast_read"), []
+        fast.BLOCK, fast.FastReadUnavailable = 512, type("FastReadUnavailable", (Exception,), {})
+        fast.available = lambda listing: listing == api.listing
+        def read_partition(port, name, start_block, count, sink, progress=None):
+            reads.append((port, name, start_block, count))
+            if name in unavailable:
+                raise fast.FastReadUnavailable("Fast read only serves: var")
+            data = api.content(name)
+            for offset in range(0, len(data), 1536):  # chunks that don't line up with 4 KiB blocks
+                chunk = data[offset:offset + 1536]
+                sink("zero", offset, len(chunk)) if not any(chunk) else sink("data", offset, chunk)
+                progress(offset)
+            return hashlib.sha256(data).hexdigest()
+        fast.read_partition = read_partition
+        return fast, reads
+
+    class Fast(FakeToolkit):
+        def available_backup_partitions(self, port):
+            return port, self.tag, {name: {"size_bytes": size, "first_lba": i, "last_lba": i}
+                                    for i, (name, size) in enumerate((("rootfsA", 8 * 4096), ("var", 4 * 4096 + 512),
+                                                                      ("skills", 16 * 4096)))}
+
+    def test_the_fast_reader_streams_into_the_j5b_without_temporary_copies(self):
+        api = self.Fast("dfu")
+        fast, reads = self.fast_reader(api)
+        with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}):
+            result = beep_dfu.backup(api, {"version": "9.9.9"})
+        self.assertEqual(reads, [("1-2", "rootfsA", 0, 64), ("1-2", "var", 0, 33), ("1-2", "skills", 0, 128)])
+        self.assertFalse([c for c in api.calls if c[0] == "backup"])
+        path = Path(result["file"])
+        self.assertEqual(path.parent.name, "Jibo")  # his name, read from var as it streamed past
+        self.assertEqual(sorted(p.name for p in api.BACKUP_ROOT.rglob("*") if p.is_file()), [path.name])
+        reader = jibo_j5b.Reader(path)
+        for name in ("rootfsA", "var", "skills"):
+            self.assertEqual(reader.read(name, 0, 1 << 20), api.content(name))
+        self.assertLess(result["bytes"], 5 * 4096)  # 4 blocks with data of 29; the empty ones cost a few bytes each
+
+    def test_when_the_fast_reader_cant_serve_a_partition_the_rest_is_read_over_dfu(self):
+        api = self.Fast("dfu")
+        fast, reads = self.fast_reader(api, unavailable=("skills",))
+        with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}):
+            result = beep_dfu.backup(api, {"version": "9.9.9"})
+        self.assertEqual([r[1] for r in reads], ["rootfsA", "var", "skills"])
+        self.assertEqual(api.calls, [("backup", ("skills",), "1-2")])
+        reader = jibo_j5b.Reader(result["file"])
+        self.assertEqual(list(reader.partitions), ["rootfsA", "var", "skills"])
+        self.assertEqual(reader.read("skills", 0, 1 << 20), api.content("skills"))
 
     def test_stop_ends_the_running_transfer_only_during_the_skills_read(self):
         self.addCleanup(beep_dfu.STOP.clear)
@@ -298,6 +418,11 @@ class PresenceTests(unittest.TestCase):
         self.assertFalse(presence.intact())
 
 
+def describe(source):
+    """A read source in events: "file:<image>" for an older backup set's image, "j5b:<partition>" for a .j5b."""
+    return "j5b:" + source.partition if isinstance(source, jibo_j5b._Source) else source.name
+
+
 class FakeBench:
     """jibo_bench (toolkit) and the loader's block mailbox, as BEep's helper sees them."""
 
@@ -316,13 +441,14 @@ class FakeBench:
                 self.device, self.name = device, "slow:" + str(device.base_sector)
 
         def edit_var(source, destination, ssid, password=None, open_network=False):
-            events.append(("edit-var", Path(source).read_text(), ssid, password))
-            Path(destination).write_text(Path(source).read_text() + "|bench")
+            text = Path(source).read_text().rstrip("\0")
+            events.append(("edit-var", text, ssid, password))
+            Path(destination).write_text(text + "|bench")
             mode = "oobe" if self.mode == "oobe" else "normal"
             return {"previous_mode": self.mode, "mode": mode, "oobe": mode == "oobe"}
 
         def write_order(sources):
-            events.append(("order", {slot: source and source.name for slot, source in sources.items()}))
+            events.append(("order", {slot: source and describe(source) for slot, source in sources.items()}))
             return self.order
 
         def build_image(package, image, work, size, label="services", inode_ratio=8192):
@@ -341,7 +467,7 @@ class FakeBench:
             FileSource, ReadHashes, edit_var, write_order, build_image)
         bench.install_image = install_image
         bench.replace_folders = lambda device, size, packages, work, reference, log: events.append(
-            ("skills", device.name, size, sorted(packages), reference and Path(reference).name))
+            ("skills", device.name, size, sorted(packages), reference and describe(reference)))
         blocks = types.ModuleType("jibo_blocks")
         blocks.write_changed_blocks = lambda device, before, edited, directory, log: events.append(
             ("write-var", getattr(device, "name", None) or device.base_sector, Path(before).name,
@@ -406,12 +532,13 @@ class ModTests(unittest.TestCase):
         self.assertEqual([c for c in api.calls if c[0] != "backup"], [("enter", "1-2", True)])
         self.assertEqual(bench.events, [
             ("offer", "os"), ("offer", "services"), ("edit-var", "backed-up-var", "Home", "hunter22"),
-            ("order", {"rootfsA": "file:rootfsA.img", "rootfsB": "file:rootfsB.img"})] + self.BUILDS + [
+            ("order", {"rootfsA": "j5b:rootfsA", "rootfsB": "j5b:rootfsB"})] + self.BUILDS + [
             ("install", "rootfsB", "rootfs-image"), ("install", "rootfsA", "rootfs-image"),
-            ("install", "services", "services-image"), ("write-var", "var", "var.img", "backed-up-var|bench")])
+            ("install", "services", "services-image"), ("write-var", "var", "backup-var.img", "backed-up-var|bench")])
         self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["ssid"]), ("normal", False, False, "Home"))
         self.assertNotIn("hunter22", json.dumps(result))
-        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var.img").is_file())  # the backup stays
+        self.assertTrue(Path(result["backup_file"]).is_file())  # the backup stays
+        self.assertEqual(result["backup_bytes"], Path(result["backup_file"]).stat().st_size)
         self.assertFalse(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # working copies go once it's verified
 
     def test_the_slot_jibo_boots_is_written_after_the_other_one_and_var_last(self):
@@ -435,7 +562,7 @@ class ModTests(unittest.TestCase):
         result = self.run_mod(api, backup=True)
         self.assertEqual([e[0] for e in bench.events if e[0] in ("skills", "install", "write-var", "offer", "build")],
                          ["offer"] * 4 + ["build", "build", "skills", "install", "install", "install", "write-var"])
-        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "skills.img"), bench.events)
+        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "j5b:skills"), bench.events)
         self.assertEqual((result["mode"], result["oobe"], result["setup_skill"]), ("oobe", True, True))
 
     def test_without_a_backup_jibo_is_read_through_the_mailbox(self):
@@ -493,14 +620,36 @@ class ModTests(unittest.TestCase):
                     saved = original(*args, **kwargs)
                     if change == "cid":
                         api.tag = "serial-sha256:another-robot"
-                    else:
-                        Path(saved["images"]["var"]["image"]).write_text("edited on disk")
+                    else:  # one byte of var inside the .j5b changes on disk
+                        path = Path(saved["file"])
+                        raw = bytearray(path.read_bytes())
+                        raw[raw.index(b"backed-up-var")] ^= 1
+                        path.write_bytes(bytes(raw))
                     return saved
                 with unittest.mock.patch.object(beep_dfu, "backup", backup_then_change):
                     self.run_mod(api, backup=True)
                 self.assertIn(("read", "var", 0, 500), bench.events)
                 order = [e[1] for e in bench.events if e[0] == "order"][0]
-                self.assertEqual(order["rootfsA"], "rootfsA" if change == "cid" else "file:rootfsA.img")
+                self.assertEqual(order["rootfsA"], "rootfsA" if change == "cid" else "j5b:rootfsA")
+
+    def test_an_older_backup_set_still_stands_in_for_reading_jibo(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe")
+        folder = api.BACKUP_ROOT / "Jibo" / "2025"
+        folder.mkdir(parents=True)
+        images = {}
+        for name in SYSTEM + ("skills",):
+            (folder / (name + ".img")).write_bytes(api.content(name))
+            images[name] = {"image": str(folder / (name + ".img")), "device_tag": api.tag,
+                            "sha256": hashlib.sha256(api.content(name)).hexdigest()}
+        with unittest.mock.patch.object(beep_dfu, "backup", lambda *a, **k: {
+                "folder": str(folder), "skills": "saved", "images": images}):
+            result = self.run_mod(api, backup=True)
+        self.assertIn(("edit-var", "backed-up-var", "Home", "hunter22"), bench.events)
+        self.assertIn(("order", {"rootfsA": "file:rootfsA.img", "rootfsB": "file:rootfsB.img"}), bench.events)
+        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "file:skills.img"), bench.events)
+        self.assertIn(("write-var", "var", "var.img", "backed-up-var|bench"), bench.events)
+        self.assertEqual((result["backup_folder"], result["backup_file"]), (str(folder), None))
+        self.assertTrue((folder / "var.img").is_file())  # never converted or removed
 
     def test_stopping_during_the_skills_backup_changes_nothing_on_jibo(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self)
@@ -618,12 +767,13 @@ class SlowModeTests(unittest.TestCase):
         self.assertEqual(self.emmc.reads, ["Reading " + n + " in slow mode" for n in
                                            ("rootfsA", "rootfsB", "services", "var", "skills")])  # nothing read twice
         self.assertEqual(bench.events[2:], [
-            ("edit-var", "live-var", "Home", "hunter22"), ("order", {"rootfsA": "file:rootfsA.img", "rootfsB": "file:rootfsB.img"}),
+            ("edit-var", "live-var", "Home", "hunter22"), ("order", {"rootfsA": "j5b:rootfsA", "rootfsB": "j5b:rootfsB"}),
             ("build", "os.tar", 1024, "rootfs", 16384), ("build", "services.tar", 1536, "services", 8192),
             ("install", "slow:200", "rootfs-image"), ("install", "slow:100", "rootfs-image"),
-            ("install", "slow:300", "services-image"), ("write-var", 400, "var.img", "live-var|bench")])
-        record = json.loads((Path(result["backup_folder"]) / "slow-backup.json").read_text())
-        self.assertEqual(list(record["partitions"]), ["rootfsA", "rootfsB", "services", "var", "skills"])
+            ("install", "slow:300", "services-image"), ("write-var", 400, "backup-var.img", "live-var|bench")])
+        reader = jibo_j5b.Reader(result["backup_file"])
+        self.assertEqual(list(reader.partitions), ["rootfsA", "rootfsB", "services", "var", "skills"])
+        self.assertEqual(reader.metadata["device_tag"], "tegra-chip-id-sha256:me")
         self.assertFalse([call for call in self.api.calls if call[0] == "enter"])
 
     def test_slow_mod_adds_beam_only_from_a_backup_of_this_run(self):
@@ -633,7 +783,7 @@ class SlowModeTests(unittest.TestCase):
         self.assertNotIn("install", bench.names())
         bench.events.clear()
         beep_dfu.slow(FakeToolkit("rcm"), "mod", dict(ModTests.WIFI, backup=True, slow=True))
-        self.assertIn(("skills", "slow:500", 2560, ["@be/be", "jibo-tbd"], "skills.img"), bench.events)
+        self.assertIn(("skills", "slow:500", 2560, ["@be/be", "jibo-tbd"], "j5b:skills"), bench.events)
 
     def test_slow_wifi(self):
         result = beep_dfu.slow(self.api, "wifi", dict(ModTests.WIFI, slow=True))

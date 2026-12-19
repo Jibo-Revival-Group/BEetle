@@ -20,6 +20,10 @@
 
     function estimate(bytes, platform, slow) { return duration(bytes / rate(platform, slow)); }
 
+    // A backup file's size next to the size of what it holds (empty space takes almost nothing in a .j5b).
+    function size(bytes) { return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB'; }
+    function savedSize(bytes, full) { return bytes && full ? size(bytes) + ' instead of ' + size(full) : ''; }
+
     // Live estimate from the helper's progress lines ("… | 225.0/500.0 MiB | 9.60 MiB/s | …" every few seconds,
     // or ShofEL's "Progress: 12.3 / 500.0 MB"). A partition (or skills chunk) is done when the next line starts
     // over; the rate is everything read so far over the time since the first line.
@@ -70,6 +74,6 @@
         return { step: 'installed', result, next: nextSteps(result) };
     }
 
-    const api = { SIZES, RATES, rate, duration, estimate, Progress, withSlowMode, nextSteps, runMod };
+    const api = { SIZES, RATES, rate, duration, estimate, size, savedSize, Progress, withSlowMode, nextSteps, runMod };
     if (typeof module === 'object' && module.exports) module.exports = api; else root.modflow = api;
 })(this);

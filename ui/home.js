@@ -73,11 +73,10 @@ const TOOLS = {
     },
     backup: {
         title: 'Back up eMMC', go: 'Back up', usb: true,
-        text: "Saves Jibo's eMMC to the Jibo-Backups folder in your home folder: the system first, then the large skills partition, which takes most of the time. Jibo must be in RCM mode on USB.",
+        text: "Saves Jibo's eMMC as one backup file in the Jibo-Backups folder in your home folder: his system first, then his memories, photos and skills, which take most of the time. Jibo must be in RCM mode on USB.",
         busy: 'Backing up… keep Jibo plugged in.',
-        done: result => 'Backup saved to ' + result.folder + '.' + (
-            result.skills === 'saved' ? ' The skills partition is in its own folder next to it.'
-                : result.skills === 'stopped' ? ' You stopped the skills partition; the system backup is complete.' : '')
+        done: result => 'Backup saved to ' + result.file + (result.bytes ? ' (' + modflow.savedSize(result.bytes, result.full_bytes) + ').' : '.') + (
+            result.skills === 'stopped' ? ' You stopped before his memories, photos and skills were saved; his system is in the backup.' : '')
     },
     'int-developer': {
         title: 'Enter int-developer', go: 'Enter int-developer', usb: true,
@@ -136,7 +135,7 @@ form.addEventListener('change', showPasswords);
 closeButton.addEventListener('click', () => dialog.close());
 dialog.addEventListener('cancel', e => { if (running) e.preventDefault(); }); // Esc can't close a running step
 showBackup.addEventListener('click', () => beetle.showBackup());
-stopButton.addEventListener('click', () => { stopButton.hidden = true; say('Stopping the skills backup… the system backup is already saved.'); beetle.usbStop(); });
+stopButton.addEventListener('click', () => { stopButton.hidden = true; say('Stopping… his system is already saved.'); beetle.usbStop(); });
 // Only when the user asks: the password this computer saved for the network (the OS may ask first).
 $('fillPassword').addEventListener('click', () => {
     const ssid = $('ssid').value;
@@ -207,7 +206,7 @@ form.addEventListener('submit', e => {
         lock(false);
         if (name === 'convert') { convertDone(result); usbPoll(); return; }
         if (!result.ok) say('⚠ ' + result.error, 'red');
-        else { say('✓ ' + tool.done(result), 'ok'); showBackup.hidden = !result.folder; }
+        else { say('✓ ' + tool.done(result), 'ok'); showBackup.hidden = !result.file; }
         usbFinished();
     });
 });
@@ -218,10 +217,11 @@ function mod(answers) {
         lock(false);
         if (outcome.step === 'failed') say('⚠ ' + outcome.error, 'red');
         else {
-            say('✓ Jibo is ready for 5x1. To finish:', 'ok');
+            const saved = modflow.savedSize(outcome.result.backup_bytes, outcome.result.backup_full_bytes);
+            say('✓ Jibo is ready for 5x1.' + (saved ? ' His backup is saved (' + saved + ').' : '') + ' To finish:', 'ok');
             modNext.textContent = outcome.next.map((step, i) => (i + 1) + '. ' + step).join('\n');
             modNext.hidden = false;
-            showBackup.hidden = !outcome.result.backup_folder;
+            showBackup.hidden = !outcome.result.backup_file;
         }
         usbFinished();
     });

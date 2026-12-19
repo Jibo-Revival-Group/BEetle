@@ -20,7 +20,7 @@ const CHECK = process.argv.indexOf('--check') >= 0;
 // Saved robots stay in the folder the app used while it was called BEetle (2.0), unless one is given (the app check).
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'BEetle'));
 
-let win = null, store = null, scanning = null, usbBusy = false, converting = false, backupFolder = null, usbChild = null;
+let win = null, store = null, scanning = null, usbBusy = false, converting = false, backupFile = null, usbChild = null;
 
 function send(channel, value) { if (win && !win.isDestroyed()) win.webContents.send(channel, value); }
 function changed() { send('robots', store.robots); }
@@ -132,13 +132,14 @@ ipcMain.handle('usb-run', async (e, action, input) => {
         if (action === 'wifi' || action === 'mod') Object.assign(request, { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) });
         if (action === 'mod') request.backup = Boolean(input.backup);
         if (action === 'backup') request.skills = input.skills !== false;
+        if (action === 'mod' || action === 'backup') request.version = app.getVersion(); // saved in the backup file
         const result = await usb(action, line => send('usb-line', line), request);
-        if (result.ok && (result.folder || result.backup_folder)) backupFolder = result.folder || result.backup_folder;
+        if (result.ok && (result.file || result.backup_file)) backupFile = result.file || result.backup_file;
         return result;
     } finally { usbBusy = false; powerSaveBlocker.stop(blocker); }
 });
 ipcMain.handle('usb-stop', () => { if (usbChild) usbChild.stdin.write('stop\n'); });
-ipcMain.handle('show-backup', () => { if (backupFolder) shell.openPath(backupFolder); });
+ipcMain.handle('show-backup', () => { if (backupFile) shell.showItemInFolder(backupFile); });
 ipcMain.handle('check-done', (e, report) => {
     if (!CHECK) return;
     process.stdout.write('BEETLE_CHECK ' + JSON.stringify(report) + '\n');

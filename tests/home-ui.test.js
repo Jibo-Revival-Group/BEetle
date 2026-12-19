@@ -106,10 +106,41 @@ test("Mod Jibo's last screen tells the owner how to finish, in numbered steps", 
         els.toolForm.listeners.submit[0]({ preventDefault() {} });
         for (let i = 0; i < 8; i++) await tick();
         assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['mod', { backup: false, ssid: 'Home', password: 'hunter22', open: false }]]);
-        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1. To finish:');
+        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1. To finish:'); // no backup: no size
         assert.strictEqual(els.modNext.hidden, false);
         assert.match(els.modNext.textContent, /^1\. Press the RESET button/);
         assert.match(els.modNext.textContent, expected);
         assert.strictEqual(els.password.value, ''); // the form forgets the password once it's sent
     }
+});
+
+test('a finished backup shows its file and how much smaller it is than Jibo\'s eMMC', async () => {
+    const els = {};
+    const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
+        querySelectorAll: () => [], createElement: () => element() };
+    els.toolForm = element(); els.toolForm.kind = { value: 'open' }; els.toolForm.scope = { value: 'all' };
+    const runs = [];
+    const beetle = {
+        usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }),
+        usbRun: (action, input) => {
+            runs.push([action, Object.assign({}, input)]);
+            return Promise.resolve({ ok: true, file: '/home/z/Jibo-Backups/Jibo/2026.j5b', folder: '/home/z/Jibo-Backups/Jibo',
+                skills: runs.length === 1 ? 'saved' : 'stopped', bytes: 3.14e9, full_bytes: 15.71e9 });
+        },
+        onConvertLine() {}, onUsbLine() {}, onRobots() {}, robots: () => Promise.resolve([]), check() {}, forget() {}, openExternal() {}, showBackup() {}
+    };
+    const context = { document, beetle, location: { search: '' }, URLSearchParams, sessionStorage: { getItem() {}, setItem() {} },
+        setInterval() {}, JSON, Promise, console };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/modflow.js'), 'utf8'), context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/home.js'), 'utf8'), context);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    for (const expected of ['', ' You stopped before his memories, photos and skills were saved; his system is in the backup.']) {
+        vm.runInContext('openTool', context)('backup');
+        els.toolForm.listeners.submit[0]({ preventDefault() {} });
+        for (let i = 0; i < 8; i++) await tick();
+        assert.strictEqual(els.toolStatus.textContent, '✓ Backup saved to /home/z/Jibo-Backups/Jibo/2026.j5b (3.1 GB instead of 15.7 GB).' + expected);
+        assert.strictEqual(els.showBackup.hidden, false);
+    }
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(runs[0])), ['backup', { skills: true }]);
 });

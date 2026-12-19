@@ -81,3 +81,9 @@ test('Mod Jibo: slow mode retry, and a failure is passed on', async () => {
     io = fakeIo([{ ok: false, error: 'Nothing on Jibo was changed' }]);
     assert.deepStrictEqual(await modflow.runMod(io, { ssid: 'Home', password: 'pw' }), { step: 'failed', error: 'Nothing on Jibo was changed' });
 });
+
+test('a backup file size is shown next to the size of what it holds', () => {
+    assert.strictEqual(modflow.savedSize(3.14e9, 15.71e9), '3.1 GB instead of 15.7 GB');
+    assert.strictEqual(modflow.savedSize(412e6, 4.7e9), '412 MB instead of 4.7 GB');
+    assert.strictEqual(modflow.savedSize(null, null), ''); // no backup this time
+});
