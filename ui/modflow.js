@@ -49,18 +49,27 @@
         return io.usbRun(action, Object.assign({}, input, { slow: true }));
     }
 
-    // Mod Jibo: the USB part (optional backup, then int-developer + Wi-Fi in one write), then Jibo's IP and
-    // exactly what Convert to 5x1 does. answers: { backup, ssid, password, open }.
+    // What the owner does after Mod Jibo: BEep's last screen. The rest of 5x1 comes as a software update.
+    function nextSteps(result) {
+        return [
+            'Press the RESET button under the hatch (the upper small button) to restart Jibo.',
+            result.oobe
+                ? 'He starts in his setup screens. Follow them on his screen: he joins your Wi-Fi network, downloads the rest of 5x1 and restarts a few times by himself.'
+                : "When he's awake, open Settings on his screen and run a software update. He downloads the rest of 5x1 and restarts a few times by himself.",
+            'Keep him plugged in to power until he shows his eye again. This can take 15 minutes or more.'
+        ];
+    }
+
+    // Mod Jibo: everything happens over USB (optional backup, 5x1's system, Wi-Fi and the update server), then the
+    // owner finishes on Jibo himself. answers: { backup, ssid, password, open }.
     async function runMod(io, answers) {
         const input = { backup: Boolean(answers.backup), ssid: answers.ssid, password: answers.open ? '' : answers.password, open: Boolean(answers.open) };
         let result;
         try { result = await withSlowMode(io, 'mod', input); } finally { input.password = answers.password = ''; }
         if (!result.ok) return { step: 'failed', error: result.error };
-        const host = await io.askHost(result);
-        if (!host) return { step: 'modded', result };
-        return { step: 'converted', result, convert: await io.convert(host) };
+        return { step: 'installed', result, next: nextSteps(result) };
     }
 
-    const api = { SIZES, RATES, rate, duration, estimate, Progress, withSlowMode, runMod };
+    const api = { SIZES, RATES, rate, duration, estimate, Progress, withSlowMode, nextSteps, runMod };
     if (typeof module === 'object' && module.exports) module.exports = api; else root.modflow = api;
 })(this);

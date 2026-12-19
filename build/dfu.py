@@ -4,8 +4,8 @@ Adapted from old BEetle v2's build (tag old-beetle-v2); the toolkit is checked o
 
   dfu.py toolkit               clone the toolkit fork at TOOLKIT_COMMIT into dfu/toolkit
   dfu.py windows-tools OUT     (Linux + MinGW + arm-none-eabi-gcc) ShofEL host and dfu-util for Windows
-  dfu.py tools                 native libusb, dfu-util, debugfs/e2fsck and ShofEL into dfu/toolkit/{tools,lib}
-  dfu.py windows-runtime DIR   (Windows) the cross-built tools, CI's Cygwin debugfs/e2fsck, the UsbDk installer
+  dfu.py tools                 native libusb, dfu-util, debugfs/e2fsck/mke2fs and ShofEL into dfu/toolkit/{tools,lib}
+  dfu.py windows-runtime DIR   (Windows) the cross-built tools, CI's Cygwin debugfs/e2fsck/mke2fs, the UsbDk installer
   dfu.py freeze                PyInstaller: dfu/dist/beep-dfu/ (packaged by electron-builder as resources/dfu)
 """
 import hashlib
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DFU = ROOT / "dfu" / "toolkit"
 WORK = ROOT / ".build"
 TOOLKIT = "https://github.com/Jibo-Revival-Group/Jibo-DFU-Mod-Toolkit.git"
-TOOLKIT_COMMIT = "2cdc54239bc6e8774636977407e55d2da5325e15"
+TOOLKIT_COMMIT = "b79ebad24f3a60c787681d3c36e2072caabd6c3b"
 SOURCES = {  # the DFU Mod Toolkit's pinned versions
     "libusb": ("https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2",
                "ffaa41d741a8a3bee244ac8e54a72ea05bf2879663c098c82fc5757853441575"),
@@ -107,7 +107,7 @@ def tools():
         run("make", "install", cwd=folder, env=env)
     (DFU / "tools").mkdir(exist_ok=True)
     (DFU / "lib").mkdir(exist_ok=True)
-    for name in ("dfu-util", "debugfs", "e2fsck"):  # the Wi-Fi screen install edits var with debugfs
+    for name in ("dfu-util", "debugfs", "e2fsck", "mke2fs"):  # var edits use debugfs; Mod Jibo builds services with mke2fs
         found = next(p for p in (prefix / "bin" / name, prefix / "sbin" / name) if p.is_file())
         shutil.copy2(found, DFU / "tools" / name)
     shutil.copy2(prefix / "lib" / LIBUSB, DFU / "lib" / LIBUSB)
@@ -130,7 +130,7 @@ def tools():
 
 
 def windows_runtime(windows_tools_dir):
-    """On the Windows runner: the cross-built tools, Cygwin's debugfs/e2fsck with their DLLs, and UsbDk."""
+    """On the Windows runner: the cross-built tools, Cygwin's debugfs/e2fsck/mke2fs with their DLLs, and UsbDk."""
     (DFU / "tools").mkdir(exist_ok=True)
     (DFU / "lib").mkdir(exist_ok=True)
     built = Path(windows_tools_dir)
@@ -140,7 +140,7 @@ def windows_runtime(windows_tools_dir):
     # e2fsprogs 1.47.1 built under Cygwin by CI (Cygwin's own package is older, and its debugfs
     # `write` can't take a path inside the image, which the toolkit relies on).
     cygwin = Path(os.environ.get("CYGWIN_ROOT", r"C:\cygwin"))
-    for name in ("debugfs.exe", "e2fsck.exe"):
+    for name in ("debugfs.exe", "e2fsck.exe", "mke2fs.exe"):
         exe = ROOT / "e2fs" / name
         shutil.copy2(exe, DFU / "tools")
         listing = subprocess.check_output([str(cygwin / "bin/cygcheck.exe"), str(exe)], text=True)

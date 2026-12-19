@@ -4,7 +4,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const wifi = require('../wifi');
-const finder = require('../finder');
 
 const NETSH = `
 There is 1 interface on the system:
@@ -57,16 +56,4 @@ test('the saved password only for the named network, as one argument each (no sh
     assert.strictEqual(await wifi.savedPassword('Home', 'linux', f.exec), 'correct horse');
     assert.strictEqual(await wifi.savedPassword('', 'linux', f.exec), '');
     assert.strictEqual(await wifi.savedPassword('Home', 'win32', fake({}).exec), ''); // refused or not saved
-});
-
-test('a Jibo not on 5x1 yet is found by his 88:4a:ea address in arp -a on each OS', () => {
-    const table = [
-        '? (192.168.7.168) at 88:4a:ea:12:34:56 on en0 ifscope [ethernet]', // Mac
-        '  192.168.7.20          88-4a-ea-01-02-03     dynamic', // Windows
-        '192.168.7.30     0x1   0x2   88:4a:ea:aa:bb:cc   *   wlan0', // /proc/net/arp
-        '? (192.168.7.1) at aa:bb:cc:dd:ee:ff [ether] on wlan0', // the router
-        '? (192.168.7.9) at 88:4a:ea:0:1:2 on en0 ifscope [ethernet]' // Mac drops leading zeros
-    ].join('\n');
-    assert.deepStrictEqual(finder.arpJibos(table), ['192.168.7.168', '192.168.7.20', '192.168.7.30', '192.168.7.9']);
-    assert.deepStrictEqual(finder.arpJibos(''), []);
 });

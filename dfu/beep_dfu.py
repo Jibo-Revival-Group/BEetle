@@ -10,7 +10,9 @@ run as a separate program so the app itself never needs administrator rights.
   beep_dfu.py wifi            RCM -> DFU if needed, then save a Wi-Fi network like the toolkit's Configure Wi-Fi.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
   beep_dfu.py mod             Mod Jibo: {"backup", "ssid", "password", "open"} on stdin. Optional full backup, then
-                              int-developer + the boot-screen status + Wi-Fi as one var edit and one write.
+                              5x1's services (BEnch) over USB, and in one var edit: mode normal (a Jibo that was
+                              never set up stays in setup mode and also gets BEam), Wi-Fi, and BEaker for updates.
+                              The owner then runs a software update from Settings (or the setup screens).
 
 Every USB step takes {"slow": true} on stdin for slow mode: no RAM loader, raw eMMC through ShofEL while Jibo
 stays in RCM (much slower reads; var edits write only the changed blocks). When the RAM loader won't start, the
@@ -20,8 +22,11 @@ result has "slow_mode": true so BEep can offer it.
 
 Progress is plain text; the last line is `BEEP_RESULT {json}`.
 """
+import copy
+import hashlib
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -154,39 +159,23 @@ def int_developer(api, request=None):
     return edit_var(api, robot(api))
 
 
-def edit_var(api, port, wifi=None, reference=None):
-    """int-developer plus the boot-screen Wi-Fi/IP status (and a Wi-Fi network when given) as one var edit, one
-    write and one readback. The status needs a whole-var edit anyway, so var is read first, before any other
-    request in this DFU session: after the old quick mode write (a file request) Jibo's loader could stall
-    reading var. reference: var from a backup of this robot made earlier in this same DFU session; used instead
-    of reading var again only when its eMMC CID matches and its file still has the SHA-256 the backup recorded."""
+def edit_var(api, port):
+    """int-developer plus the boot-screen Wi-Fi/IP status as one var edit, one write and one readback. The status
+    needs a whole-var edit anyway, so var is read first, before any other request in this DFU session: after the
+    old quick mode write (a file request) Jibo's loader could stall reading var."""
     images, yes = api.images, lambda plan: True
     dfu_util = api.tool("dfu-util")
     _, _, device_tag = api._dfu_context(port, dfu_util)
     copies_before = set(api.BACKUP_ROOT.glob("var-backup-*")) if api.BACKUP_ROOT.is_dir() else set()
     directory, state = api._new_operation_dir(None, "int-developer"), None
-    operation = "set mode to " + MODE + " and install the boot-screen Wi-Fi/IP status" + (" and save Wi-Fi" if wifi else "")
+    operation = "set mode to " + MODE + " and install the boot-screen Wi-Fi/IP status"
     try:
-        if reference and reference.get("device_tag") == device_tag and api._has_unique_device_tag(device_tag) \
-                and images.sha256_file(reference["image"]) == reference["sha256"]:
-            print("Using the backup BEep just made as the copy to edit (same robot, plugged in the whole time).", flush=True)
-            image = Path(reference["image"])
-            state = {"before": image, "before_sha256": reference["sha256"], "baseline": image,
-                     "baseline_sha256": reference["sha256"]}
-        else:
-            if reference:
-                print("This doesn't look like the robot that was backed up, so BEep reads var from him again.", flush=True)
-            state = api._prepare_current_and_baseline(dfu_util, port, device_tag, directory)
-        edited = directory / "edited-var.img"
+        state = api._prepare_current_and_baseline(dfu_util, port, device_tag, directory)
+        edited, mode_image = directory / "edited-var.img", directory / "mode-var.img"
         print("Adding the Wi-Fi/IP status to Jibo's boot screen…", flush=True)
-        if wifi:
-            previous = images.edit_mode_wifi(state["before"], edited, MODE, wifi["ssid"], wifi["password"],
-                                             wifi["open"], network_status="install")["previous_mode"]
-        else:
-            mode_image = directory / "mode-var.img"
-            previous = images.edit_mode(state["before"], mode_image, MODE)["previous_mode"]
-            images.edit_boot_network_status(mode_image, edited, "install")
-            mode_image.unlink()
+        previous = images.edit_mode(state["before"], mode_image, MODE)["previous_mode"]
+        images.edit_boot_network_status(mode_image, edited, "install")
+        mode_image.unlink()
         print("Mode change: " + previous + " → " + MODE, flush=True)
         result = api._write_candidate(edited, state["before"], directory, port, dfu_util,
                                       yes, operation, state["baseline"], state["before_sha256"],
@@ -198,8 +187,7 @@ def edit_var(api, port, wifi=None, reference=None):
     # Verified: drop what the write left behind, including the var copy made just for it.
     for folder in [directory] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
         shutil.rmtree(folder, ignore_errors=True)
-    return dict({"status": result["status"], "previous_mode": previous, "mode": MODE, "wifi_screen": True},
-                **({"ssid": wifi["ssid"]} if wifi else {}))
+    return {"status": result["status"], "previous_mode": previous, "mode": MODE, "wifi_screen": True}
 
 
 def wifi_request(request):
@@ -252,9 +240,7 @@ def backup(api, request=None, port=None):
     if result.get("status") != "backup complete":
         raise RuntimeError("The backup did not finish: " + str(result.get("message") or result.get("status")))
     folder = Path(result["manifest"]).parent
-    var = next((item for item in result.get("partitions", ()) if item["name"] == "var"), None)
-    saved = {"status": result["status"], "folder": str(folder), "skills": "not chosen",
-             "var": var and {"image": var["image"], "sha256": var["sha256"], "device_tag": tag}}
+    saved = {"status": result["status"], "folder": str(folder), "skills": "not chosen", "images": _images(result, tag)}
     if "skills" in available and request.get("skills", True) and not STOP.is_set():
         out = folder.parent / (folder.name + "-skills")
         print("BEEP_STAGE skills", flush=True)  # BEep offers Stop from here on
@@ -269,33 +255,300 @@ def backup(api, request=None, port=None):
         if skills.get("status") != "backup complete":
             raise RuntimeError("The skills backup did not finish: " + str(skills.get("message") or skills.get("status")))
         saved.update(skills="saved", skills_folder=str(out))
+        saved["images"].update(_images(skills, tag))
     return saved
 
 
+def _images(result, tag):
+    return {item["name"]: {"image": item["image"], "sha256": item["sha256"], "device_tag": tag}
+            for item in result.get("partitions", ()) if item.get("image") and item.get("sha256")}
+
+
 def mod(api, request):
-    """Mod Jibo over USB: an optional full backup, then int-developer, the boot-screen status and Wi-Fi in one
-    var edit and one write. The backup's var stands in for a fresh var read only when Jibo stayed plugged in, in
-    DFU, the whole time, and edit_var also finds the same eMMC CID."""
+    """Mod Jibo over USB: an optional full backup, then install_5x1. The backup's images stand in for reading
+    Jibo again only when he stayed plugged in, in DFU, the whole time, and has the same eMMC CID."""
     wifi, saved = wifi_request(request), None
     request.pop("password", None)
     presence = Presence(api.devices).start()
     try:
         port = robot(api)
+        services = fetch_package(offer("services"), packages_folder(api), "5x1's services")
         if request.get("backup"):
             saved = backup(api, {"skills": True}, port)
             if saved["skills"] == "stopped":
                 raise RuntimeError("Stopped during the skills backup. The system backup is saved in " + saved["folder"] +
                                    ". Nothing on Jibo was changed. To finish, put Jibo back in RCM mode and run Mod "
                                    "Jibo again (you can skip the backup).")
-        reference = saved and saved["var"]
-        if reference and not presence.intact():
-            print("Jibo was unplugged or restarted since the backup, so BEep reads var from him again.", flush=True)
-            reference = None
-        result = edit_var(api, port, wifi, reference)
+        if saved and not presence.intact():
+            print("Jibo was unplugged or restarted since the backup, so BEep reads him again.", flush=True)
+            saved = dict(saved, images={})
+        result = install_5x1(api, FastJibo(api, port), wifi, saved, services)
     finally:
         presence.stop()
         wifi = None
     return dict(result, backup_folder=saved["folder"] if saved else None)
+
+
+# -- Mod Jibo: 5x1 over USB (toolkit jibo_bench) ------------------------------------------------------
+
+BEAKER = "https://joap.5x1.com"  # 5x1's update server; Jibo asks it the same question for his own updates
+OLD_SYSTEM = ("This Jibo's system software is too old for BEep to install 5x1 over USB. Nothing on Jibo was changed. "
+              "To convert him, use Enter int-developer and Set Wi-Fi network, then Convert to 5x1.")
+NO_SETUP = ("This Jibo was never set up, so he also needs 5x1's setup screens, and the USB program BEep started on him "
+            "can't add them. Nothing on Jibo was changed. Update BEep, put Jibo back in RCM mode and try again.")
+NO_SETUP_SLOW = ("This Jibo was never set up, so he also needs 5x1's setup screens. In slow mode BEep can only add them "
+                 "from a backup made in the same run. Nothing on Jibo was changed. Run Mod Jibo again and choose "
+                 "Back up Jibo first.")
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def _https():
+    import ssl
+    try:
+        import certifi  # the frozen helper has no system CA store on Windows/macOS
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def offer(subsystem, base=None):
+    """BEaker's newest full package for a subsystem: the answer Jibo's own update check gets (filter fcs)."""
+    import urllib.parse
+    import urllib.request
+    base = base or BEAKER
+    request = urllib.request.Request(
+        base + "/", data=json.dumps({"subsystem": subsystem, "fromVersion": "0.0.0", "filter": "fcs"}).encode(),
+        headers={"X-Amz-Target": "Update_20160301.GetUpdateFrom", "Content-Type": "application/x-amz-json-1.1",
+                 "User-Agent": "BEep"})  # 5x1's front door refuses Python's default agent
+    try:
+        with urllib.request.urlopen(request, timeout=60, context=_https()) as response:
+            found = json.loads(response.read())
+    except Exception as exc:
+        raise RuntimeError("BEep couldn't reach 5x1's update server. Check this computer's internet connection and try "
+                           "again. Nothing on Jibo was changed.\n\nDetails: " + str(exc)) from exc
+    sha1, sha256 = str(found.get("shaHash") or "").lower(), str(found.get("sha256") or "").lower()
+    path, length = urllib.parse.urlparse(str(found.get("url") or "")).path, found.get("length")
+    if not (re.fullmatch(r"[0-9a-f]{40}", sha1) and re.fullmatch(r"([0-9a-f]{64})?", sha256)
+            and re.fullmatch(r"/packages/" + sha1 + r"/[A-Za-z0-9._-]+\.tar", path)
+            and isinstance(length, int) and length > 0):
+        raise RuntimeError("5x1's update server sent something BEep doesn't understand for " + subsystem +
+                           ". Nothing on Jibo was changed. Update BEep and try again.")
+    return {"subsystem": subsystem, "version": found.get("toVersion"), "path": path, "sha1": sha1,
+            "sha256": sha256, "length": length, "base": base}
+
+
+def packages_folder(api):
+    return api.BACKUP_ROOT / "5x1-packages"
+
+
+def _package_ok(path, item):
+    if not path.is_file() or path.stat().st_size != item["length"]:
+        return False
+    one, two = hashlib.sha1(), hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            one.update(block)
+            two.update(block)
+    return one.hexdigest() == item["sha1"] and two.hexdigest() == (item["sha256"] or two.hexdigest())  # SHA-256 when signed
+
+
+def fetch_package(item, folder, label):
+    """Download a package BEaker offered (kept between runs) and check its size, SHA-1 and SHA-256."""
+    import urllib.request
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / (item["sha1"][:12] + "-" + item["path"].rsplit("/", 1)[1])
+    if _package_ok(target, item):
+        return target
+    partial = target.with_name(target.name + ".part")
+    try:
+        request = urllib.request.Request(item["base"] + item["path"], headers={"User-Agent": "BEep"})
+        with urllib.request.urlopen(request, timeout=60, context=_https()) as response, partial.open("wb") as out:
+            done, shown = 0, -1
+            for block in iter(lambda: response.read(1 << 20), b""):
+                out.write(block)
+                done += len(block)
+                if done * 10 // item["length"] != shown:
+                    shown = done * 10 // item["length"]
+                    say("Downloading {}: {}%".format(label, min(100, shown * 10)))
+    except Exception as exc:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError("BEep couldn't download " + label + ". Check this computer's internet connection and try "
+                           "again. Nothing on Jibo was changed.\n\nDetails: " + str(exc)) from exc
+    if not _package_ok(partial, item):
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(label[0].upper() + label[1:] + " didn't download correctly. Try again. Nothing on Jibo was changed.")
+    partial.replace(target)
+    return target
+
+
+def block_mailbox(port, listing):
+    """The RAM loader's block mailbox (one device per partition), or None when this loader has none."""
+    try:
+        import jibo_block_rpc
+    except ImportError:  # a toolkit from before the mailbox
+        return None
+    if not jibo_block_rpc.available(listing):
+        return None
+    return lambda name: jibo_block_rpc.Device(port, name)  # assumed host API: a device per partition
+
+
+def read_partition(device, size, path):
+    with Path(path).open("wb") as out:
+        for offset in range(0, size, 16 << 20):
+            out.write(device.read(offset, min(16 << 20, size - offset)))
+    return Path(path)
+
+
+class FastJibo:
+    """Jibo in the RAM loader. With its block mailbox every write is changed blocks; an older loader can only
+    write whole partitions, so services and var are written whole (each read back) and BEam can't be added."""
+    slow = False
+
+    def __init__(self, api, port):
+        self.api, self.port, self.dfu_util, self.state, self.systems = api, port, api.tool("dfu-util"), None, None
+        _, _, self.tag, listing = api._dfu_context(port, self.dfu_util, include_output=True)
+        self.sizes = {name: item.get("size_bytes") for name, item in api.available_backup_partitions(port)[2].items()}
+        self.blocks = block_mailbox(port, listing)
+
+    def unique(self):
+        return self.api._has_unique_device_tag(self.tag)
+
+    def device(self, name):
+        return self.blocks(name) if self.blocks else None
+
+    def read_var(self, directory):
+        if self.blocks:
+            return read_partition(self.device("var"), self.sizes["var"], Path(directory) / "var.img")
+        self.state = self.api._prepare_current_and_baseline(self.dfu_util, self.port, self.tag, directory)
+        return Path(self.state["before"])
+
+    def system(self, slot):
+        import jibo_bench
+        if self.blocks:
+            return self.device(slot)
+        if self.systems is None:
+            saved = self.api.backup_partitions(("rootfsA", "rootfsB"), self.port)
+            if saved.get("status") != "backup complete":
+                raise RuntimeError("BEep couldn't read Jibo's system software. Nothing on Jibo was changed.")
+            self.systems = {item["name"]: item["image"] for item in saved.get("partitions", ())}
+        return jibo_bench.FileSource(self.systems[slot])
+
+    def write_services(self, image):
+        import jibo_bench
+        if self.blocks:
+            return jibo_bench.install_image(self.device("services"), image, log=say)
+        say("This Jibo's USB program writes whole partitions, so BEep writes all of the services and reads them back.")
+        result = self.api.flash_images({"services": str(image)}, port=self.port, confirmation=lambda plan: True)
+        if result.get("status") != "verified":
+            raise RuntimeError("5x1's services were not installed: " + str(result.get("status")))
+        return result
+
+    def write_var(self, before, edited, directory):
+        if self.blocks:
+            import jibo_blocks
+            return jibo_blocks.write_changed_blocks(self.device("var"), before, edited, directory, log=say)
+        digest = self.api.images.sha256_file(before)
+        state = self.state or {"before": before, "before_sha256": digest, "baseline": before, "baseline_sha256": digest}
+        result = self.api._write_candidate(edited, state["before"], directory, self.port, self.dfu_util,
+                                           lambda plan: True, "install 5x1 over USB", state["baseline"],
+                                           state["before_sha256"], state["baseline_sha256"])
+        if result.get("status") not in ("verified", "unchanged"):
+            raise RuntimeError("Jibo's settings were not saved: " + str(result.get("status")))
+        return result
+
+
+class SlowJibo:
+    """Jibo in RCM, raw eMMC through ShofEL (slow mode): no hashes on the robot, so they come from reads."""
+    slow = True
+
+    def __init__(self, api, emmc, layout):
+        self.emmc, self.layout, self.tag = emmc, layout, emmc.device_tag
+        self.sizes = {name: item["size_bytes"] for name, item in layout.items()}
+
+    def unique(self):
+        return True  # the tag is his Tegra chip ID
+
+    def device(self, name):
+        import jibo_bench
+        part = copy.copy(self.emmc)
+        part.base_sector = self.layout[name]["first_lba"]
+        return jibo_bench.ReadHashes(part)
+
+    def read_var(self, directory):
+        var = self.layout["var"]
+        return self.emmc.read_to_file(var["first_lba"], var["size_bytes"] // 512, Path(directory) / "var.img",
+                                      "Reading var in slow mode")
+
+    def system(self, slot):
+        return self.device(slot)
+
+    def write_services(self, image):
+        import jibo_bench
+        return jibo_bench.install_image(self.device("services"), image, log=say)
+
+    def write_var(self, before, edited, directory):
+        import jibo_blocks
+        return jibo_blocks.write_changed_blocks(self.device("var").device, before, edited, directory, log=say)
+
+
+def install_5x1(api, jibo, wifi, saved, services):
+    """After the backup: one var edit (mode, Wi-Fi, BEaker), a check that his system can run BEnch, BEam for a
+    Jibo that was never set up, then the writes: BEam, services, var last. Nothing is written until every
+    download, image and check is done. Backup images replace reads only while still valid (same robot,
+    unchanged file)."""
+    import jibo_bench as bench
+    directory = Path(api._new_operation_dir(None, "mod-jibo"))
+    copies_before = set(api.BACKUP_ROOT.glob("var-backup-*")) if api.BACKUP_ROOT.is_dir() else set()
+    images, checked = (saved or {}).get("images") or {}, {}
+
+    def reference(name):
+        if name not in checked:
+            item = images.get(name)
+            checked[name] = bool(item) and item["device_tag"] == jibo.tag and jibo.unique() and \
+                Path(item["image"]).is_file() and api.images.sha256_file(item["image"]) == item["sha256"]
+            if item and not checked[name]:
+                say("The backup of " + name + " doesn't match this Jibo any more, so BEep reads him instead.")
+        return Path(images[name]["image"]) if checked[name] else None
+
+    if reference("var"):
+        say("Using the backup BEep just made as the copy of var to edit.")
+    before = reference("var") or jibo.read_var(directory)
+    edited = directory / "edited-var.img"
+    say("Setting Jibo's mode, Wi-Fi network and update server…")
+    var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
+    say("Mode: " + var["previous_mode"] + " → " + var["mode"])
+    for slot in ("rootfsA", "rootfsB"):
+        version = bench.os_version(bench.FileSource(reference(slot)) if reference(slot) else jibo.system(slot),
+                                   jibo.sizes[slot])
+        say("System software in {}: {}".format(slot, ".".join(map(str, version)) if version else "unknown"))
+        if not version or version < bench.MIN_OS:
+            raise RuntimeError(OLD_SYSTEM)
+    beam = {}
+    if var["oobe"]:
+        if jibo.device("skills") is None:
+            raise RuntimeError(NO_SETUP)
+        if jibo.slow and not reference("skills"):
+            raise RuntimeError(NO_SETUP_SLOW)
+        beam = {name: fetch_package(offer(name), packages_folder(api), "5x1's " + name) for name in bench.BEAM}
+    say("Building 5x1's services…")
+    image = bench.build_image(services, directory / "services.img", directory / "build",
+                              size=jibo.sizes.get("services") or bench.SERVICES_SIZE)
+    if beam:
+        say("Adding 5x1's skills and setup screens…")
+        bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
+                              reference=reference("skills"), log=say)
+    say("Installing 5x1's services…")
+    services_result = jibo.write_services(image)
+    say("Saving Jibo's mode, Wi-Fi network and update server…")
+    jibo.write_var(before, edited, directory)
+    # Verified: drop the working copies and downloads (the backup, if one was made, stays).
+    for folder in [directory, packages_folder(api)] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
+        shutil.rmtree(folder, ignore_errors=True)
+    return {"status": "installed", "previous_mode": var["previous_mode"], "mode": var["mode"], "oobe": var["oobe"],
+            "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam)}
 
 
 # -- Slow mode: no RAM loader; raw eMMC through ShofEL's emmc_server while Jibo stays in RCM --------------
@@ -315,7 +568,7 @@ def slow_backup(api, request, emmc=None, layout=None):
     folder = Path(api._new_operation_dir(prefix="slow-backup"))
     names = ["rootfsA", "rootfsB", "services", "var"] + (["skills"] if request.get("skills", True) else [])
     record = {"kind": "beep-slow-backup", "device_tag": emmc.device_tag, "partitions": {}}
-    saved = {"status": "backup complete", "folder": str(folder), "skills": "not chosen", "var": None}
+    saved = {"status": "backup complete", "folder": str(folder), "skills": "not chosen", "images": {}}
     for name in names:
         extent, image = layout[name], folder / (name + ".img")
         if name == "skills":
@@ -335,29 +588,24 @@ def slow_backup(api, request, emmc=None, layout=None):
         digest = api.images.sha256_file(image)
         record["partitions"][name] = dict(extent, image=image.name, sha256=digest)
         (folder / "slow-backup.json").write_text(json.dumps(record, indent=2))
-        if name == "var":
-            saved["var"] = {"image": str(image), "sha256": digest, "device_tag": emmc.device_tag}
+        saved["images"][name] = {"image": str(image), "sha256": digest, "device_tag": emmc.device_tag}
         if name == "skills":
             saved["skills"] = "saved"
     return saved
 
 
-def slow_var_edit(api, change, emmc=None, layout=None, reference=None):
-    """Slow mode's var steps: edit a copy, then write only the changed 4 KiB blocks, checked first and read
-    back after (jibo_blocks.write_changed_blocks). reference: var from slow_backup on this same chip."""
+def slow_var_edit(api, change):
+    """Slow mode's var steps: read var, edit a copy, then write only the changed 4 KiB blocks, checked first and
+    read back after (jibo_blocks.write_changed_blocks)."""
     import jibo_blocks
-    if emmc is None:
-        emmc, layout = slow_emmc(api)
-    var, images = layout["var"], api.images
+    emmc, layout = slow_emmc(api)
+    var = layout["var"]
     directory = Path(api._new_operation_dir(prefix="slow-edit"))
-    if not (reference and reference["device_tag"] == emmc.device_tag and
-            images.sha256_file(reference["image"]) == reference["sha256"]):
-        reference = {"image": emmc.read_to_file(var["first_lba"], var["size_bytes"] // 512, directory / "var.img",
-                                                "Reading var in slow mode")}
+    reference = emmc.read_to_file(var["first_lba"], var["size_bytes"] // 512, directory / "var.img", "Reading var in slow mode")
     edited = directory / "edited-var.img"
-    details = change(Path(reference["image"]), edited, directory)
+    details = change(Path(reference), edited, directory)
     emmc.base_sector = var["first_lba"]
-    result = jibo_blocks.write_changed_blocks(emmc, reference["image"], edited, directory,
+    result = jibo_blocks.write_changed_blocks(emmc, reference, edited, directory,
                                               log=lambda line: print(line, flush=True))
     edited.unlink()
     (directory / "var.img").unlink(missing_ok=True)  # the changed blocks' originals stay as the rollback copy
@@ -374,14 +622,6 @@ def _int_developer_change(api):
     return change
 
 
-def _mod_change(api, wifi):
-    def change(source, edited, directory):
-        previous = api.images.edit_mode_wifi(source, edited, MODE, wifi["ssid"], wifi["password"], wifi["open"],
-                                             network_status="install")["previous_mode"]
-        return {"previous_mode": previous, "mode": MODE, "wifi_screen": True, "ssid": wifi["ssid"]}
-    return change
-
-
 def slow(api, command, request):
     if command == "backup":
         return slow_backup(api, request)
@@ -395,19 +635,20 @@ def slow(api, command, request):
             return {"ssid": wifi["ssid"],
                     "startup_fixed": bool(edit["rtm2_wifi_startup_adjusted"] or edit["wifi_server_check_hook_added"])}
         return slow_var_edit(api, change)
-    emmc, layout = slow_emmc(api)  # mod: one chip for the backup and the write
+    emmc, layout = slow_emmc(api)  # mod: one chip for the backup and the writes
+    services = fetch_package(offer("services"), packages_folder(api), "5x1's services")
     saved = slow_backup(api, {"skills": True}, emmc, layout) if request.get("backup") else None
     if saved and saved["skills"] == "stopped":
         raise RuntimeError("Stopped during the skills backup. The system backup is saved in " + saved["folder"] +
                            ". Nothing on Jibo was changed.")
-    result = slow_var_edit(api, _mod_change(api, wifi), emmc, layout, saved and saved["var"])
+    result = install_5x1(api, SlowJibo(api, emmc, layout), wifi, saved, services)
     return dict(result, backup_folder=saved["folder"] if saved else None)
 
 
 def self_check(api):
     report = {}
     for name, args in (("dfu-util", ("--version",)), ("shofel2_t124", ("--dfu-stage-capability",)),
-                       ("debugfs", ("-V",)), ("e2fsck", ("-V",))):
+                       ("debugfs", ("-V",)), ("e2fsck", ("-V",)), ("mke2fs", ("-V",))):
         run = subprocess.run([str(HERE / "tools" / (name + EXE)), *args], capture_output=True, text=True, timeout=30)
         output = (run.stdout + run.stderr).strip()
         if run.returncode or (name == "shofel2_t124" and output != "dfu-stage-launch=1"):
@@ -424,6 +665,8 @@ def self_check(api):
     if not (HERE / "tools" / "emmc_server.bin").is_file():
         raise RuntimeError("slow mode's emmc_server.bin is missing")
     report["slow_mode"] = jibo_blocks.BLOCK == 4096
+    import jibo_bench  # Mod Jibo's USB install of 5x1
+    report["mod_jibo"] = jibo_bench.BLOCK == jibo_blocks.BLOCK
     import jibo_images
     report["wifi_screen_files"] = len(jibo_images.boot_network_status_assets())
     return report
@@ -470,7 +713,7 @@ def main(argv):
             else:
                 result = {"int-developer": int_developer, "backup": backup, "wifi": wifi, "mod": mod,
                           "self-check": lambda api, request: self_check(api)}[command](api, request)
-            result.pop("var", None)
+            result.pop("images", None)
         else:
             print(__doc__, file=sys.stderr)
             return 2

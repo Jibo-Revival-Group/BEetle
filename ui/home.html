@@ -87,8 +87,7 @@
         <h2 id="toolTitle"></h2>
         <p id="toolText" class="muted"></p>
         <form id="toolForm">
-            <div data-for="convert mod-ip" class="field glass"><input id="host" placeholder="Jibo's IP address" autocomplete="off" spellcheck="false" aria-label="Jibo's IP address"></div>
-            <button type="button" data-for="mod-ip" id="lookAgain" class="link">Look for Jibo on this network again</button>
+            <div data-for="convert" class="field glass"><input id="host" placeholder="Jibo's IP address" autocomplete="off" spellcheck="false" aria-label="Jibo's IP address"></div>
             <div data-for="backup" class="choice stack" role="radiogroup" aria-label="What to back up">
                 <label><input type="radio" name="scope" value="all" checked> Everything <small id="estAll"></small></label>
                 <label><input type="radio" name="scope" value="system"> Only the system, not the skills partition <small id="estSystem"></small></label>
@@ -123,6 +122,7 @@
             </div>
         </form>
         <div id="toolStatus" class="muted" role="status"></div>
+        <p id="modNext" hidden></p>
         <pre id="toolLog" hidden></pre>
     </dialog>
 

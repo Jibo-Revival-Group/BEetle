@@ -45,38 +45,39 @@ test('slow mode is offered only when the fast USB program would not start, and o
     assert.strictEqual((await modflow.withSlowMode(io, 'backup', {})).error, 'No Jibo');
 });
 
-function fakeIo(results, host) {
+function fakeIo(results) {
     const log = [];
     return {
         log,
         usbRun: (action, input) => { log.push(['usb', action, Object.assign({}, input)]); return Promise.resolve(results.shift()); },
-        confirmSlow: () => { log.push(['ask-slow']); return Promise.resolve(true); },
-        askHost: result => { log.push(['ask-host', result.ssid]); return Promise.resolve(host); },
-        convert: h => { log.push(['convert', h]); return Promise.resolve({ kind: 'converted' }); }
+        confirmSlow: () => { log.push(['ask-slow']); return Promise.resolve(true); }
     };
 }
 
-test('Mod Jibo: USB step with the answers, then the address, then the same Convert', async () => {
+test('Mod Jibo: one USB step with the answers, then what the owner does next (no network part)', async () => {
     const answers = { backup: true, ssid: 'Home', password: 'hunter22', open: false };
-    const io = fakeIo([{ ok: true, ssid: 'Home' }], '192.168.7.168');
+    const io = fakeIo([{ ok: true, ssid: 'Home', mode: 'normal', oobe: false }]);
     const outcome = await modflow.runMod(io, answers);
-    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: true, ssid: 'Home', password: 'hunter22', open: false }],
-        ['ask-host', 'Home'], ['convert', '192.168.7.168']]);
-    assert.strictEqual(outcome.step, 'converted');
+    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: true, ssid: 'Home', password: 'hunter22', open: false }]]);
+    assert.strictEqual(outcome.step, 'installed');
     assert.strictEqual(answers.password, ''); // not kept once the USB part is done
+    assert.match(outcome.next[0], /RESET/);
+    assert.match(outcome.next[1], /open Settings on his screen and run a software update/);
+    assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
-test('Mod Jibo: slow mode retry, a failure stops before the network part, and closing the address page stops there', async () => {
-    let io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }, { ok: true, ssid: 'Cafe' }], '10.0.0.5');
-    await modflow.runMod(io, { backup: false, ssid: 'Cafe', password: 'x', open: true });
-    assert.deepStrictEqual(io.log.map(entry => entry[0] + (entry[2] && entry[2].slow ? '-slow' : '')), ['usb', 'ask-slow', 'usb-slow', 'ask-host', 'convert']);
+test('Mod Jibo: a Jibo that was never set up finishes in his setup screens', async () => {
+    const outcome = await modflow.runMod(fakeIo([{ ok: true, mode: 'oobe', oobe: true }]), { ssid: 'Home', password: 'pw' });
+    assert.match(outcome.next[1], /setup screens/);
+    assert.doesNotMatch(outcome.next.join(' '), /Settings/);
+});
+
+test('Mod Jibo: slow mode retry, and a failure is passed on', async () => {
+    let io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }, { ok: true, oobe: false }]);
+    assert.strictEqual((await modflow.runMod(io, { backup: false, ssid: 'Cafe', password: 'x', open: true })).step, 'installed');
+    assert.deepStrictEqual(io.log.map(entry => entry[0] + (entry[2] && entry[2].slow ? '-slow' : '')), ['usb', 'ask-slow', 'usb-slow']);
     assert.strictEqual(io.log[0][2].password, ''); // open networks send no password
 
-    io = fakeIo([{ ok: false, error: 'Jibo was not changed' }]);
-    assert.deepStrictEqual(await modflow.runMod(io, { ssid: 'Home', password: 'pw' }), { step: 'failed', error: 'Jibo was not changed' });
-    assert.deepStrictEqual(io.log.map(entry => entry[0]), ['usb']);
-
-    io = fakeIo([{ ok: true, ssid: 'Home' }], null);
-    assert.strictEqual((await modflow.runMod(io, { ssid: 'Home', password: 'pw' })).step, 'modded');
-    assert.deepStrictEqual(io.log.map(entry => entry[0]), ['usb', 'ask-host']);
+    io = fakeIo([{ ok: false, error: 'Nothing on Jibo was changed' }]);
+    assert.deepStrictEqual(await modflow.runMod(io, { ssid: 'Home', password: 'pw' }), { step: 'failed', error: 'Nothing on Jibo was changed' });
 });

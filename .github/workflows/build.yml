@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install pyinstaller==6.16.0
+      - run: python -m pip install pyinstaller==6.16.0 certifi  # certifi: the frozen helper's HTTPS downloads from 5x1
       - run: python build/dfu.py toolkit
       - if: runner.os == 'Windows'
         uses: actions/download-artifact@v4
@@ -64,7 +64,7 @@ jobs:
       - if: runner.os == 'Windows'
         uses: cygwin/cygwin-install-action@v4
         with: {packages: gcc-core make, install-dir: 'C:\cygwin'}
-      - name: Build e2fsprogs 1.47.1 with Cygwin (debugfs/e2fsck for the Wi-Fi screen install)
+      - name: Build e2fsprogs 1.47.1 with Cygwin (debugfs/e2fsck/mke2fs for var edits and Mod Jibo)
         if: runner.os == 'Windows'
         shell: C:\cygwin\bin\bash.exe --login -eo pipefail -o igncr '{0}'
         run: |
@@ -78,7 +78,7 @@ jobs:
             CFLAGS="-O2 -include io.h" PKG_CONFIG=/usr/bin/false
           make -j4
           out=$(cygpath -u "$GITHUB_WORKSPACE")/e2fs && mkdir -p "$out"
-          cp debugfs/debugfs.exe e2fsck/e2fsck.exe "$out/"
+          cp debugfs/debugfs.exe e2fsck/e2fsck.exe misc/mke2fs.exe "$out/"
           "$out/debugfs.exe" -V
       - if: runner.os == 'Windows'
         run: python build/dfu.py windows-runtime windows-tools

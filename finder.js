@@ -54,27 +54,6 @@ async function scan(found, options) {
     await Promise.all(Array.from({ length: width }, worker));
 }
 
-// A Jibo that isn't on 5x1 yet has no BEacon to answer the scan, but the scan's connection attempts fill this
-// computer's ARP table, and Jibo's Wi-Fi addresses start 88:4a:ea. Reads `arp -a` (Windows, Mac, Linux) or
-// /proc/net/arp; returns the IPv4 addresses of every Jibo listed.
-function arpJibos(text) {
-    const found = [];
-    String(text).split(/\r?\n/).forEach(row => {
-        const ip = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/.exec(row), mac = /\b([0-9a-f]{1,2}(?:[:-][0-9a-f]{1,2}){5})\b/i.exec(row);
-        if (!ip || !mac) return;
-        const bytes = mac[1].split(/[:-]/).map(b => b.padStart(2, '0').toLowerCase()).join('');
-        if (bytes.startsWith('884aea') && found.indexOf(ip[1]) < 0) found.push(ip[1]);
-    });
-    return found;
-}
-
-function arpTable() {
-    return new Promise(resolve => require('child_process').execFile('arp', ['-a'], { timeout: 10000, windowsHide: true }, (error, stdout) => {
-        if (!error) return resolve(String(stdout));
-        fs.readFile('/proc/net/arp', 'utf8', (e, text) => resolve(e ? '' : text)); // Linux without net-tools
-    }));
-}
-
 class Store {
     constructor(file) {
         this.file = file;
@@ -97,4 +76,4 @@ class Store {
     }
 }
 
-module.exports = { probe: probe, neighbours: neighbours, scan: scan, arpJibos: arpJibos, arpTable: arpTable, Store: Store, PORT: PORT };
+module.exports = { probe: probe, neighbours: neighbours, scan: scan, Store: Store, PORT: PORT };

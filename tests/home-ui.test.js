@@ -79,3 +79,37 @@ test("when Jibo's fast USB program won't start, BEep asks, then runs the same st
     assert.match(asked[0], /slow mode/i);
     assert.match(els.toolStatus.textContent, /^✓ Jibo is now in int-developer/);
 });
+
+test("Mod Jibo's last screen tells the owner how to finish, in numbered steps", async () => {
+    for (const [oobe, expected] of [[false, /open Settings on his screen and run a software update/], [true, /setup screens/]]) {
+        const els = {};
+        const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
+            querySelectorAll: () => [], createElement: () => element() };
+        els.toolForm = element(); els.toolForm.kind = { value: 'protected' };
+        els.toolForm.modBackup = { value: 'no' };
+        const runs = [];
+        const beetle = {
+            usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }),
+            usbRun: (action, input) => { runs.push([action, Object.assign({}, input)]); return Promise.resolve({ ok: true, oobe, ssid: 'Home', backup_folder: null }); },
+            wifiSsid: () => Promise.resolve(''),
+            onConvertLine() {}, onUsbLine() {}, onRobots() {}, robots: () => Promise.resolve([]), check() {}, forget() {}, openExternal() {}, showBackup() {}
+        };
+        const context = { document, beetle, location: { search: '' }, URLSearchParams, sessionStorage: { getItem() {}, setItem() {} },
+            setInterval() {}, JSON, Promise, console };
+        vm.createContext(context);
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/modflow.js'), 'utf8'), context);
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/home.js'), 'utf8'), context);
+        const tick = () => new Promise(resolve => setImmediate(resolve));
+        vm.runInContext('openTool', context)('mod');
+        assert.strictEqual(els.modNext.hidden, true);
+        els.ssid.value = 'Home'; els.password.value = els.password2.value = 'hunter22';
+        els.toolForm.listeners.submit[0]({ preventDefault() {} });
+        for (let i = 0; i < 8; i++) await tick();
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['mod', { backup: false, ssid: 'Home', password: 'hunter22', open: false }]]);
+        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1. To finish:');
+        assert.strictEqual(els.modNext.hidden, false);
+        assert.match(els.modNext.textContent, /^1\. Press the RESET button/);
+        assert.match(els.modNext.textContent, expected);
+        assert.strictEqual(els.password.value, ''); // the form forgets the password once it's sent
+    }
+});

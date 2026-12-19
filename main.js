@@ -65,16 +65,10 @@ ipcMain.handle('rescan', () => { rescan(); return true; });
 ipcMain.handle('check', (e, host) => finder.probe(String(host).trim()).then(remember));
 ipcMain.handle('forget', (e, name) => { store.forget(name); changed(); });
 ipcMain.handle('open-external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
-// Mod Jibo: this computer's Wi-Fi name, its saved password only when the user clicks for it (never logged or
-// kept here), and Jibo's address after he joins Wi-Fi (a 5x1 robot answers the scan; one not on 5x1 yet shows
-// up in the ARP table the scan fills).
+// Mod Jibo: this computer's Wi-Fi name, and its saved password only when the user clicks for it (never logged or
+// kept here).
 ipcMain.handle('wifi-ssid', () => wifi.currentSsid());
 ipcMain.handle('wifi-password', (e, ssid) => wifi.savedPassword(String(ssid || '')));
-ipcMain.handle('find-jibo', async () => {
-    await rescan();
-    const known = store.robots.map(r => r.host);
-    return finder.arpJibos(await finder.arpTable()).filter(host => known.indexOf(host) < 0);
-});
 ipcMain.handle('convert', async (e, host) => {
     // Keep the computer awake: sleeping would drop the connection (PM itself keeps going on Jibo).
     const blocker = powerSaveBlocker.start('prevent-app-suspension');

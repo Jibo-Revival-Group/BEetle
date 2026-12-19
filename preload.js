@@ -20,7 +20,6 @@ contextBridge.exposeInMainWorld('beetle', {
     showBackup: () => ipcRenderer.invoke('show-backup'),
     wifiSsid: () => ipcRenderer.invoke('wifi-ssid'),
     wifiPassword: ssid => ipcRenderer.invoke('wifi-password', ssid),
-    findJibo: () => ipcRenderer.invoke('find-jibo'),
     platform: process.platform,
     onUsbLine: fn => ipcRenderer.on('usb-line', (e, line) => fn(line))
 });

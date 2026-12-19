@@ -13,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dfu"))
 import beep_dfu  # noqa: E402
 
 
+SYSTEM = ("rootfsA", "rootfsB", "services", "var")
+
+
 class FakeToolkit:
     class FileRpcStatusError(Exception):
         def __init__(self, status):
@@ -72,8 +75,10 @@ class FakeToolkit:
 
     tag = "serial-sha256:me"
 
-    def _dfu_context(self, port, dfu_util):
-        return port, None, self.tag
+    listing = "alt=0, name=\"var\""
+
+    def _dfu_context(self, port, dfu_util, include_output=False):
+        return (port, None, self.tag) + ((self.listing,) if include_output else ())
 
     def _new_operation_dir(self, out=None, prefix="x"):
         return Path(self._operation(prefix))
@@ -131,7 +136,12 @@ class FakeToolkit:
         return {"status": "verified", "operation_directory": self._operation("boot-network-status")}
 
     def available_backup_partitions(self, port):
-        return port, self.tag, {"var": {}, "services": {}, "skills": {}}
+        return port, self.tag, {name: {"size_bytes": size} for name, size in
+                                (("rootfsA", 1000), ("rootfsB", 1000), ("services", 2000), ("var", 500), ("skills", 9000))}
+
+    def flash_images(self, images, port, confirmation):
+        self.calls.append(("flash", sorted(images), confirmation({})))
+        return {"status": "verified"}
 
     stop_during_skills = False
 
@@ -142,14 +152,18 @@ class FakeToolkit:
             if self.stop_during_skills:
                 beep_dfu.stop()  # the user presses Stop while skills is being read
                 raise self.DfuError("Command failed: dfu-util")
-            return {"status": "backup complete", "manifest": str(Path(out) / "backup-set.json")}
-        folder = self.BACKUP_ROOT / "Jibo" / "2026"
-        (folder / "var").mkdir(parents=True)
-        (folder / "var" / "var.img").write_text("backed-up-var")
-        return {"status": "backup complete", "manifest": str(folder / "backup-set.json"),
-                "partitions": [{"name": "services", "image": "s", "sha256": "x"},
-                               {"name": "var", "image": str(folder / "var" / "var.img"),
-                                "sha256": hashlib.sha256(b"backed-up-var").hexdigest()}]}
+            (Path(out) / "skills.img").write_text("backed-up-skills")
+            return {"status": "backup complete", "manifest": str(Path(out) / "backup-set.json"),
+                    "partitions": [{"name": "skills", "image": str(Path(out) / "skills.img"),
+                                    "sha256": hashlib.sha256(b"backed-up-skills").hexdigest()}]}
+        folder = self.BACKUP_ROOT / "Jibo" / ("2026" if "var" in partitions else "system-read")
+        folder.mkdir(parents=True, exist_ok=True)
+        saved = []
+        for name in partitions:
+            (folder / (name + ".img")).write_text("backed-up-" + name)
+            saved.append({"name": name, "image": str(folder / (name + ".img")),
+                          "sha256": hashlib.sha256(("backed-up-" + name).encode()).hexdigest()})
+        return {"status": "backup complete", "manifest": str(folder / "backup-set.json"), "partitions": saved}
 
 
 class StepsTests(unittest.TestCase):
@@ -205,14 +219,14 @@ class StepsTests(unittest.TestCase):
     def test_backup_saves_the_system_set_first_then_skills_as_its_own_set(self):
         api = FakeToolkit("dfu")
         result = beep_dfu.backup(api)
-        self.assertEqual(api.calls, [("backup", ("var", "services"), "1-2"), ("backup", ("skills",), "1-2", "2026-skills")])
+        self.assertEqual(api.calls, [("backup", SYSTEM, "1-2"), ("backup", ("skills",), "1-2", "2026-skills")])
         self.assertEqual(Path(result["folder"]), api.BACKUP_ROOT / "Jibo" / "2026")
         self.assertEqual(result["skills"], "saved")
 
     def test_backup_can_leave_skills_out(self):
         api = FakeToolkit("dfu")
         result = beep_dfu.backup(api, {"skills": False})
-        self.assertEqual(api.calls, [("backup", ("var", "services"), "1-2")])
+        self.assertEqual(api.calls, [("backup", SYSTEM, "1-2")])
         self.assertEqual(result["skills"], "not chosen")
 
     def test_stop_during_skills_keeps_the_system_set_and_drops_the_partial_skills_set(self):
@@ -221,7 +235,7 @@ class StepsTests(unittest.TestCase):
         self.addCleanup(beep_dfu.STOP.clear)
         result = beep_dfu.backup(api)
         self.assertEqual(result["skills"], "stopped")
-        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var" / "var.img").is_file())
+        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var.img").is_file())
         self.assertFalse((api.BACKUP_ROOT / "Jibo" / "2026-skills").exists())
 
     def test_stop_ends_the_running_transfer_only_during_the_skills_read(self):
@@ -284,8 +298,74 @@ class PresenceTests(unittest.TestCase):
         self.assertFalse(presence.intact())
 
 
+class FakeBench:
+    """jibo_bench (toolkit) and the loader's block mailbox, as BEep's helper sees them."""
+
+    def __init__(self, test, mode="int-developer", system=(13, 1, 0), mailbox=True):
+        self.events, self.mode, self.system, self.mailbox = [], mode, system, mailbox
+        bench = types.ModuleType("jibo_bench")
+        bench.BEAM, bench.MIN_OS = ("@be/be", "jibo-tbd"), (13, 0, 0)
+        events = self.events
+
+        class FileSource:
+            def __init__(self, path):
+                self.name = "file:" + Path(path).name
+
+        class ReadHashes:
+            def __init__(self, device):
+                self.device, self.name = device, "slow:" + str(device.base_sector)
+
+        def edit_var(source, destination, ssid, password=None, open_network=False):
+            events.append(("edit-var", Path(source).read_text(), ssid, password))
+            Path(destination).write_text(Path(source).read_text() + "|bench")
+            mode = "oobe" if self.mode == "oobe" else "normal"
+            return {"previous_mode": self.mode, "mode": mode, "oobe": mode == "oobe"}
+
+        def os_version(source, size):
+            events.append(("os", source.name, size))
+            return self.system
+
+        def build_image(package, image, work, size):
+            events.append(("build", Path(package).name))
+            Path(image).write_text("services-image")
+            return Path(image)
+
+        bench.FileSource, bench.ReadHashes, bench.edit_var, bench.os_version, bench.build_image = (
+            FileSource, ReadHashes, edit_var, os_version, build_image)
+        bench.install_image = lambda device, image, log: events.append(("install", device.name)) or {"status": "verified"}
+        bench.replace_folders = lambda device, size, packages, work, reference, log: events.append(
+            ("skills", device.name, size, sorted(packages), reference and Path(reference).name))
+        blocks = types.ModuleType("jibo_blocks")
+        blocks.write_changed_blocks = lambda device, before, edited, directory, log: events.append(
+            ("write-var", getattr(device, "name", None) or device.base_sector, Path(before).name,
+             Path(edited).read_text())) or {"status": "verified"}
+        rpc = types.ModuleType("jibo_block_rpc")
+        rpc.available = lambda listing: self.mailbox and "name=" in listing
+
+        class Device:
+            def __init__(self, port, name):
+                self.name = name
+
+            def read(self, offset, length):
+                events.append(("read", self.name, offset, length))
+                return b"v" * length
+        rpc.Device = Device
+        patchers = [unittest.mock.patch.dict(sys.modules, {"jibo_bench": bench, "jibo_blocks": blocks,
+                                                           "jibo_block_rpc": rpc}),
+                    unittest.mock.patch.object(beep_dfu, "offer", lambda name: events.append(("offer", name)) or
+                                               {"name": name}),
+                    unittest.mock.patch.object(beep_dfu, "fetch_package", lambda item, folder, label: Path(
+                        folder) / (item["name"].replace("/", "-") + ".tar"))]
+        for patcher in patchers:
+            patcher.start()
+            test.addCleanup(patcher.stop)
+
+    def names(self):
+        return [event[0] for event in self.events]
+
+
 class ModTests(unittest.TestCase):
-    """Mod Jibo: backup, then one edit and one write; the backup's var replaces the var read only when safe."""
+    """Mod Jibo: the 5x1 install over USB, its order, and when the backup replaces reading Jibo."""
     WIFI = {"ssid": "Home", "password": "hunter22", "open": False}
 
     def setUp(self):
@@ -310,18 +390,58 @@ class ModTests(unittest.TestCase):
     def run_mod(self, api, **request):
         return beep_dfu.mod(api, dict(self.WIFI, **request))
 
-    def test_backup_then_one_edit_and_one_write_from_the_backup_without_reading_var_again(self):
-        api = FakeToolkit("rcm")
+    def test_set_up_robot_with_the_mailbox_backup_first_then_services_then_var_from_the_backup(self):
+        api, bench = FakeToolkit("rcm"), FakeBench(self)
         result = self.run_mod(api, backup=True)
-        self.assertEqual(api.calls, [("enter", "1-2", True), ("backup", ("var", "services"), "1-2"),
-                                     ("backup", ("skills",), "1-2", "2026-skills"),
-                                     ("write-var", "backed-up-var|mode=int-developer|wifi=Home|status=install", True)])
-        self.assertEqual(result["ssid"], "Home")
+        self.assertEqual([c for c in api.calls if c[0] != "backup"], [("enter", "1-2", True)])
+        self.assertEqual(bench.events, [
+            ("offer", "services"), ("edit-var", "backed-up-var", "Home", "hunter22"),
+            ("os", "file:rootfsA.img", 1000), ("os", "file:rootfsB.img", 1000), ("build", "services.tar"),
+            ("install", "services"), ("write-var", "var", "var.img", "backed-up-var|bench")])
+        self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["ssid"]), ("normal", False, False, "Home"))
         self.assertNotIn("hunter22", json.dumps(result))
-        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var" / "var.img").is_file())  # the backup stays
+        self.assertTrue((api.BACKUP_ROOT / "Jibo" / "2026" / "var.img").is_file())  # the backup stays
+        self.assertFalse(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # working copies go once it's verified
 
-    def test_var_is_read_again_when_jibo_was_unplugged_after_the_backup(self):
-        api, original = FakeToolkit("rcm"), beep_dfu.backup
+    def test_never_set_up_robot_stays_in_setup_and_gets_beam_on_the_skills_partition_first(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe")
+        result = self.run_mod(api, backup=True)
+        self.assertEqual([e for e in bench.names() if e in ("skills", "install", "write-var", "offer")],
+                         ["offer", "offer", "offer", "skills", "install", "write-var"])
+        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "skills.img"), bench.events)
+        self.assertEqual((result["mode"], result["oobe"], result["setup_skill"]), ("oobe", True, True))
+
+    def test_without_a_backup_jibo_is_read_through_the_mailbox(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self)
+        self.run_mod(api)
+        self.assertIn(("read", "var", 0, 500), bench.events)
+        self.assertIn(("os", "rootfsA", 1000), bench.events)
+        self.assertFalse(api.calls)  # nothing through the old whole-partition path
+
+    def test_an_older_loader_writes_services_and_var_whole_and_reads_the_system_once(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self, mailbox=False)
+        self.run_mod(api)
+        self.assertEqual(api.calls, [("read-var", "1-2"), ("backup", ("rootfsA", "rootfsB"), "1-2"),
+                                     ("flash", ["services"], True), ("write-var", "var|bench", True)])
+        self.assertFalse(list(api.BACKUP_ROOT.glob("var-backup-*")))
+
+    def test_a_never_set_up_robot_on_an_older_loader_is_left_unchanged(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe", mailbox=False)
+        with self.assertRaisesRegex(RuntimeError, "never set up.*Nothing on Jibo was changed"):
+            self.run_mod(api)
+        self.assertFalse([c for c in api.calls if c[0] in ("flash", "write-var")])
+        self.assertNotIn("build", bench.names())
+
+    def test_an_old_system_is_left_unchanged(self):
+        for version in ((12, 10, 0), None):
+            with self.subTest(version=version):
+                api, bench = FakeToolkit("dfu"), FakeBench(self, system=version)
+                with self.assertRaisesRegex(RuntimeError, "too old.*Nothing on Jibo was changed"):
+                    self.run_mod(api, backup=True)
+                self.assertFalse([e for e in bench.names() if e in ("install", "write-var", "skills", "build")])
+
+    def test_jibo_is_read_again_when_he_was_unplugged_after_the_backup(self):
+        api, bench, original = FakeToolkit("rcm"), FakeBench(self), beep_dfu.backup
         def backup_then_replug(*args, **kwargs):
             saved = original(*args, **kwargs)
             api.state = None
@@ -330,40 +450,99 @@ class ModTests(unittest.TestCase):
             return saved
         with unittest.mock.patch.object(beep_dfu, "backup", backup_then_replug):
             self.run_mod(api, backup=True)
-        self.assertIn(("read-var", "1-2"), api.calls)
-        self.assertEqual(api.calls[-1][1].split("|")[0], "var")  # edited from the fresh read
+        self.assertIn(("read", "var", 0, 500), bench.events)
+        self.assertIn(("os", "rootfsA", 1000), bench.events)
 
-    def test_var_is_read_again_when_the_emmc_cid_differs_or_the_backup_file_changed(self):
+    def test_jibo_is_read_again_when_the_emmc_cid_differs_or_a_backup_file_changed(self):
         for change in ("cid", "file"):
             with self.subTest(change=change):
-                api = FakeToolkit("dfu")
-                original = beep_dfu.backup
+                api, bench, original = FakeToolkit("dfu"), FakeBench(self), beep_dfu.backup
                 def backup_then_change(*args, **kwargs):
                     saved = original(*args, **kwargs)
                     if change == "cid":
                         api.tag = "serial-sha256:another-robot"
                     else:
-                        Path(saved["var"]["image"]).write_text("edited on disk")
+                        Path(saved["images"]["var"]["image"]).write_text("edited on disk")
                     return saved
                 with unittest.mock.patch.object(beep_dfu, "backup", backup_then_change):
                     self.run_mod(api, backup=True)
-                self.assertIn(("read-var", "1-2"), api.calls)
-                self.assertEqual(api.calls[-1][1].split("|")[0], "var")  # edited from the fresh read
-
-    def test_without_a_backup_var_is_read_and_its_temporary_copy_removed(self):
-        api = FakeToolkit("dfu")
-        result = self.run_mod(api)
-        self.assertEqual(api.calls, [("read-var", "1-2"), ("write-var", "var|mode=int-developer|wifi=Home|status=install", True)])
-        self.assertIsNone(result["backup_folder"])
-        self.assertFalse(list(api.BACKUP_ROOT.glob("var-backup-*")))
+                self.assertIn(("read", "var", 0, 500), bench.events)
+                self.assertEqual(("os", "rootfsA", 1000) in bench.events, change == "cid")
 
     def test_stopping_during_the_skills_backup_changes_nothing_on_jibo(self):
-        api = FakeToolkit("dfu")
+        api, bench = FakeToolkit("dfu"), FakeBench(self)
         api.stop_during_skills = True
         self.addCleanup(beep_dfu.STOP.clear)
         with self.assertRaisesRegex(RuntimeError, "Nothing on Jibo was changed"):
             self.run_mod(api, backup=True)
-        self.assertFalse([call for call in api.calls if call[0] == "write-var"])
+        self.assertEqual(bench.names(), ["offer"])
+
+
+class PackageTests(unittest.TestCase):
+    """BEaker's offer and the package download, against a fake BEaker on this computer."""
+
+    def setUp(self):
+        import http.server
+        import threading
+        self.body = b"outer tar " * 5000
+        test, self.requests = self, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append(("offer", self.headers["X-Amz-Target"], self.headers["User-Agent"], payload))
+                sha1 = hashlib.sha1(test.body).hexdigest()
+                answer = json.dumps(dict({"toVersion": "13.1.0", "shaHash": sha1, "length": len(test.body),
+                                          "sha256": hashlib.sha256(test.body).hexdigest(),
+                                          "url": "http://joap.5x1.com:80/packages/" + sha1 + "/bench-services.tar"},
+                                         **test.offer_changes)).encode()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def do_GET(self):
+                test.requests.append(("get", self.path))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(test.served)
+
+        self.offer_changes, self.served = {}, self.body
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.base = "http://127.0.0.1:{}".format(server.server_address[1])
+        self.folder = Path(tempfile.mkdtemp())
+
+    def test_offer_asks_like_jibo_and_the_download_is_checked_then_reused(self):
+        item = beep_dfu.offer("services", self.base)
+        self.assertEqual(self.requests, [("offer", "Update_20160301.GetUpdateFrom", "BEep",
+                                          {"subsystem": "services", "fromVersion": "0.0.0", "filter": "fcs"})])
+        with unittest.mock.patch("sys.stdout", io.StringIO()):
+            path = beep_dfu.fetch_package(item, self.folder, "5x1's services")
+            self.assertEqual(path.read_bytes(), self.body)
+            self.assertEqual(self.requests[-1], ("get", item["path"]))  # from the https base, not the robot's http URL
+            self.assertEqual(beep_dfu.fetch_package(item, self.folder, "5x1's services"), path)
+        self.assertEqual(len(self.requests), 2)  # the good file was reused
+
+    def test_a_download_that_doesnt_match_the_offer_is_thrown_away(self):
+        item = beep_dfu.offer("services", self.base)
+        self.served = self.body[:-1] + b"X"
+        with unittest.mock.patch("sys.stdout", io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "didn't download correctly. Try again. Nothing on Jibo was changed"):
+            beep_dfu.fetch_package(item, self.folder, "5x1's services")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_odd_offers_and_no_server_change_nothing(self):
+        for change in ({"sha256": "abc"}, {"shaHash": None}, {"url": "http://joap.5x1.com/packages/../../etc/passwd"}, {"length": "big"}):
+            with self.subTest(change=change):
+                self.offer_changes = change
+                with self.assertRaisesRegex(RuntimeError, "doesn't understand"):
+                    beep_dfu.offer("services", self.base)
+        with self.assertRaisesRegex(RuntimeError, "couldn't reach 5x1's update server.*Nothing on Jibo was changed"):
+            beep_dfu.offer("services", "http://127.0.0.1:9")
 
 
 class SlowModeTests(unittest.TestCase):
@@ -400,13 +579,26 @@ class SlowModeTests(unittest.TestCase):
         self.assertEqual(result["blocks_written"], 22)
         self.assertFalse([call for call in self.api.calls if call[0] == "enter"])
 
-    def test_slow_mod_edits_the_slow_backups_var_from_the_same_chip(self):
+    def test_slow_mod_installs_from_the_slow_backup_of_the_same_chip(self):
+        bench = FakeBench(self)
         result = beep_dfu.slow(self.api, "mod", dict(ModTests.WIFI, backup=True, slow=True))
         self.assertEqual(self.emmc.reads, ["Reading " + n + " in slow mode" for n in
-                                           ("rootfsA", "rootfsB", "services", "var", "skills")])  # var not read twice
-        self.assertEqual(self.written[0][2], "live-var|mode=int-developer|wifi=Home|status=install")
+                                           ("rootfsA", "rootfsB", "services", "var", "skills")])  # nothing read twice
+        self.assertEqual(bench.events[1:], [
+            ("edit-var", "live-var", "Home", "hunter22"), ("os", "file:rootfsA.img", 512), ("os", "file:rootfsB.img", 1024),
+            ("build", "services.tar"), ("install", "slow:300"), ("write-var", 400, "var.img", "live-var|bench")])
         record = json.loads((Path(result["backup_folder"]) / "slow-backup.json").read_text())
         self.assertEqual(list(record["partitions"]), ["rootfsA", "rootfsB", "services", "var", "skills"])
+        self.assertFalse([call for call in self.api.calls if call[0] == "enter"])
+
+    def test_slow_mod_adds_beam_only_from_a_backup_of_this_run(self):
+        bench = FakeBench(self, mode="oobe")
+        with self.assertRaisesRegex(RuntimeError, "In slow mode.*Nothing on Jibo was changed"):
+            beep_dfu.slow(self.api, "mod", dict(ModTests.WIFI, slow=True))
+        self.assertNotIn("install", bench.names())
+        bench.events.clear()
+        beep_dfu.slow(FakeToolkit("rcm"), "mod", dict(ModTests.WIFI, backup=True, slow=True))
+        self.assertIn(("skills", "slow:500", 2560, ["@be/be", "jibo-tbd"], "skills.img"), bench.events)
 
     def test_slow_wifi(self):
         result = beep_dfu.slow(self.api, "wifi", dict(ModTests.WIFI, slow=True))

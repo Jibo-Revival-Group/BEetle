@@ -26,3 +26,4 @@ a { color: var(--green); }
 .spinner { width: 20px; height: 20px; border-radius: 50%; border: 3px solid rgba(255,255,255,.15); border-top-color: var(--green); animation: spin 1s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .logo { fill-rule: evenodd; }
+#modNext { white-space: pre-line; line-height: 1.5; margin: 8px 0 0; }
