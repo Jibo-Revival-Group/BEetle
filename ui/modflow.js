@@ -32,25 +32,40 @@
     function size(bytes) { return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1e6)) + ' MB'; }
     function savedSize(bytes, full) { return bytes && full ? size(bytes) + ' instead of ' + size(full) : bytes ? size(bytes) : ''; }
 
-    // Live estimate from the helper's progress lines ("… | 225.0/500.0 MiB | 9.60 MiB/s | …" every few seconds,
-    // or ShofEL's "Progress: 12.3 / 500.0 MB"). A partition (or skills chunk) is done when the next line starts
-    // over; the rate is everything read so far over the time since the first line.
+    // Live time left and speed from the helper's progress lines, about one a second ("Wrote 225.0/500.0 MiB",
+    // the toolkit's "… | 225.0/500.0 MiB | 9.60 MiB/s | …" or ShofEL's "Progress: 12.3 / 500.0 MB"). A transfer is
+    // done when the next line starts over. Speed is smoothed over about 10 s; time left is what remains of the
+    // whole total (a backup's) or of the current transfer, whichever is more, at that speed.
     class Progress {
-        constructor(total) { this.total = total; this.finished = 0; this.current = null; this.started = null; }
+        constructor(total) { this.total = total || 0; this.finished = 0; this.current = null; this.pause(); }
         line(text, now) {
             const m = /([\d.]+)\s*\/\s*([\d.]+)\s*MiB/.exec(text) || /Progress:\s*([\d.]+)\s*\/\s*([\d.]+)\s*MB/.exec(text);
             if (!m) return false;
             const done = Number(m[1]) * 1048576, size = Number(m[2]) * 1048576;
-            if (this.started === null) this.started = now;
             if (this.current && (size !== this.current.size || done < this.current.done)) this.finished += this.current.size;
             this.current = { done, size };
+            if (this.at && now > this.at.time) {
+                const seconds = (now - this.at.time) / 1000, rate = Math.max(0, this.done() - this.at.done) / seconds;
+                this.speed = this.speed === null ? rate : this.speed + (1 - Math.exp(-seconds / 10)) * (rate - this.speed);
+            }
+            this.at = { time: now, done: this.done() };
             return true;
         }
+        pause() { this.at = null; this.speed = null; } // a step without progress lines: the next transfer starts afresh
         done() { return this.finished + (this.current ? this.current.done : 0); }
-        left(now) {
-            const seconds = (now - this.started) / 1000, done = this.done();
-            if (this.started === null || seconds < 20 || done <= 0) return null; // too early to tell
-            return Math.max(0, (this.total - done) / (done / seconds));
+        whole() { return this.total - this.done() >= this.current.size - this.current.done; } // left counts the whole total
+        left() {
+            if (!this.speed) return null; // too early to tell
+            return Math.max(this.total - this.done(), this.current.size - this.current.done) / this.speed;
+        }
+        // "12:34 left · 23 MB/s", or "… left in this step" past the known total (h:mm:ss past an hour; MB = 1,000,000
+        // bytes, like the sizes BEep shows).
+        status() {
+            const left = this.left();
+            if (left === null) return null;
+            const s = Math.round(left), pad = n => String(n).padStart(2, '0'), mb = this.speed / 1e6;
+            const time = s >= 3600 ? Math.floor(s / 3600) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60) : Math.floor(s / 60) + ':' + pad(s % 60);
+            return time + (this.whole() ? ' left · ' : ' left in this step · ') + (mb >= 10 ? Math.round(mb) : mb.toFixed(1)) + ' MB/s';
         }
     }
 

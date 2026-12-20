@@ -19,17 +19,32 @@ test('estimates come from the partition sizes and the transport speed, worded fo
     assert.strictEqual(modflow.backupEstimate('personal', 'win32'), 'about 47 minutes');
 });
 
-test('the live estimate follows the measured speed across partitions and skills chunks', () => {
-    const p = new modflow.Progress(3000 * 1048576);
-    assert.strictEqual(p.line('Reading var (1 of 4 partitions)', 0), false);
+test('time left and speed follow the measured speed across partitions, smoothed over about 10 s', () => {
+    const MiB = 1048576, p = new modflow.Progress(3000 * MiB);
+    assert.strictEqual(p.line('Reading var…', 0), false);
     p.line('[#####---------------] 25.0% | 250.0/1000.0 MiB | 10.00 MiB/s | 25s', 0);
-    assert.strictEqual(p.left(10000), null); // too early to tell
-    p.line('[####################] 95.0% | 950.0/1000.0 MiB | 10.00 MiB/s | 95s', 60000);
-    p.line('[##------------------] 10.0% | 100.0/1000.0 MiB | 10.00 MiB/s | 10s', 100000); // same size, next partition
-    assert.strictEqual(p.done(), 1100 * 1048576);
-    assert.strictEqual(Math.round(p.left(110000)), 190); // 1900 MiB left at 10 MiB/s
-    p.line('  Progress: 512.0 / 1024.0 MB (50.0%) [500s]', 160000); // slow mode's ShofEL line, new size
-    assert.strictEqual(p.done(), (2000 + 512) * 1048576);
+    assert.strictEqual(p.status(), null); // too early to tell
+    for (let s = 1; s <= 70; s++) p.line('Read ' + (250 + 10 * s) + '.0/1000.0 MiB', s * 1000); // 10 MiB/s
+    assert.strictEqual(Math.round(p.speed / MiB), 10);
+    assert.strictEqual(p.status(), '3:25 left · 10 MB/s'); // 2050 MiB of the backup left at 10 MiB/s (10.5 MB/s)
+    p.line('Read 30.0/1000.0 MiB', 71000); // same size, next partition: 50 + 30 MiB in 1 s
+    assert.strictEqual(p.done(), 1030 * MiB);
+    for (let s = 1; s <= 10; s++) p.line('Read ' + (30 + 30 * s) + '.0/1000.0 MiB', 71000 + s * 1000); // now 30 MiB/s
+    const mid = p.speed / MiB;
+    assert.ok(mid > 20 && mid < 30, 'smoothed, not jumping: ' + mid);
+    p.pause(); // a step without byte counts in between
+    p.line('  Progress: 512.0 / 1024.0 MB (50.0%) [500s]', 200000); // slow mode's ShofEL line, new size
+    assert.strictEqual(p.done(), (2000 + 512) * MiB);
+    assert.strictEqual(p.status(), null); // the speed starts afresh
+});
+
+test('past the known total, time left is the current step\'s, in h:mm:ss past an hour', () => {
+    const MiB = 1048576, p = new modflow.Progress(0);
+    p.line('Wrote 0.0/40000.0 MiB', 0);
+    p.line('Wrote 1.0/40000.0 MiB', 1000);
+    assert.strictEqual(p.status(), '11:06:39 left in this step · 1.0 MB/s'); // 39999 MiB at 1 MiB/s
+    p.line('Wrote 39990.0/40000.0 MiB', 2000);
+    assert.ok(/^0:0\d left in this step · \d+ MB\/s$/.test(p.status()), p.status());
 });
 
 test('slow mode is offered only when the fast USB program would not start, and only used when the user agrees', async () => {

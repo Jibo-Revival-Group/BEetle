@@ -58,7 +58,6 @@ const RESET = ' Press the RESET button under the hatch (the upper small button) 
 const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\nIt can use slow mode instead: the same step, done straight from RCM mode. " +
     'Slow mode is much slower (a full backup can take several hours), but changing settings stays quick. ' +
     "If Jibo's red light went off, put him back in RCM mode first.\n\nUse slow mode?";
-const est = (bytes, slow) => modflow.estimate(bytes, beetle.platform, slow);
 const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(id).textContent = '(' + modflow.backupEstimate(scope, beetle.platform) + ')'; });
 const TOOLS = {
     mod: {
@@ -93,7 +92,7 @@ const TOOLS = {
     }
 };
 let current = null, running = false, usbResultFor = null; // a finished USB step's message stays until Jibo's USB state changes
-let progress = null, busyText = '';
+let progress = null, busyText = '', timed = false; // timed: the top line shows time left
 
 function say(text, kind) { toolStatus.textContent = text; toolStatus.className = kind || 'muted'; }
 function lock(on) {
@@ -150,9 +149,12 @@ $('fillPassword').addEventListener('click', () => {
 function line(text) {
     if (text === 'BEEP_STAGE skills') { if (running) stopButton.hidden = false; return; }
     if (progress && progress.line(text, Date.now())) {
-        const left = progress.left(Date.now());
-        if (left !== null) say(busyText + ' ' + modflow.duration(left).replace('about', 'About') + ' left (estimate).');
+        const status = progress.status();
+        if (status) { say(busyText + ' ' + status); timed = true; }
+        return; // the top line shows it; the log keeps the steps
     }
+    if (progress) progress.pause();
+    if (timed) { say(busyText); timed = false; } // a step that doesn't count bytes: no stale time left
     const end = toolLog.scrollTop + toolLog.clientHeight >= toolLog.scrollHeight - 4;
     toolLog.textContent += text + '\n';
     if (end) toolLog.scrollTop = toolLog.scrollHeight;
@@ -162,8 +164,8 @@ beetle.onUsbLine(line);
 
 function begin(text, bytes) {
     lock(true); showBackup.hidden = true; modNext.hidden = true; toolLog.textContent = ''; toolLog.hidden = false;
-    busyText = text; progress = bytes ? new modflow.Progress(bytes) : null;
-    say(text + (bytes ? ' ' + est(bytes).replace('about', 'About') + ' (estimate).' : ''));
+    busyText = text; progress = new modflow.Progress(bytes); timed = false;
+    say(text);
 }
 function usbFinished() {
     // Keep the result (an error too) until Jibo's USB state changes; polling straight away overwrote it.
@@ -173,7 +175,7 @@ const usbIo = {
     usbRun: (action, input) => beetle.usbRun(action, input),
     confirmSlow: () => {
         const yes = confirm(SLOW);
-        if (yes) say(busyText + (progress ? ' In slow mode: ' + est(progress.total, true) + ' (estimate).' : ''));
+        if (yes) say(busyText + ' In slow mode.');
         return Promise.resolve(yes);
     }
 };

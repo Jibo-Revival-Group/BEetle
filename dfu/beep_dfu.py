@@ -309,17 +309,28 @@ SLOW_PORT = ("Jibo is plugged into a slow USB port on this computer, so this wil
 _slow_port_said = []
 
 
-def _progress():
-    """A fast transfer's progress callback: ends the skills read when the owner pressed Stop, and says once when
-    the USB port is slow (some computers' chipset ports move ~0.06 MB/s; the CPU's own ports ~30 MB/s)."""
-    start = time.monotonic()
+def progress_line(verb, done, total):
+    """What BEep's window turns into time left and speed (the toolkit's bench says the same)."""
+    return "{} {:.1f}/{:.1f} MiB".format(verb, done / 1048576, total / 1048576)
+
+
+def _progress(total, verb=None):
+    """A fast transfer's progress callback: with a verb, a "Wrote 12.0/500.0 MiB" line about once a second (the
+    window turns them into time left and speed); ends the skills read when the owner pressed Stop, and says once
+    when the USB port is slow (some computers' chipset ports move ~0.06 MB/s; the CPU's own ports ~30 MB/s)."""
+    start = last = time.monotonic()
 
     def progress(done=0):
+        nonlocal last
         if STOP.is_set() and _stage["stoppable"]:
             raise RuntimeError("Stopped.")
-        if done >= 1 << 20 and not _slow_port_said and done / max(time.monotonic() - start, 1e-6) < 1 << 20:
+        now = time.monotonic()
+        if done >= 1 << 20 and not _slow_port_said and done / max(now - start, 1e-6) < 1 << 20:
             _slow_port_said.append(True)
             say(SLOW_PORT)
+        if verb and (now - last >= 1 or done >= total):
+            last = now
+            say(progress_line(verb, done, total))
     return progress
 
 
@@ -360,7 +371,7 @@ def fast_stage(api, port, fast, available):
                         sink(kind, offset, value)
                         copy.write(value) if kind == "data" else copy.seek(value, 1)
                     digest = fast.read_partition(port, name, 0, size // fast.BLOCK, tee if copy else sink,
-                                                 progress=_progress())
+                                                 progress=_progress(size // fast.BLOCK * fast.BLOCK, "Read"))
                     if copy:
                         copy.truncate()
             except fast.FastReadUnavailable as exc:
@@ -616,6 +627,7 @@ def read_partition(device, size, path):
     with Path(path).open("wb") as out:
         for offset in range(0, size, 16 << 20):
             out.write(device.read(offset, min(16 << 20, size - offset)))
+            say(progress_line("Read", min(offset + (16 << 20), size), size))
     return Path(path)
 
 
@@ -685,10 +697,10 @@ def fast_write(fast, port, name, image, label, digest):
     count = image.stat().st_size // fast.BLOCK
     say("Writing 5x1's {} ({} MiB)…".format(label, image.stat().st_size >> 20))
     with image.open("rb") as source:
-        if fast.write_partition(port, name, 0, count, source, progress=_progress()) != digest:
+        if fast.write_partition(port, name, 0, count, source, progress=_progress(count * fast.BLOCK, "Wrote")) != digest:
             raise RuntimeError("Jibo's " + name + " didn't receive 5x1's " + label + " intact.")
     say("Checking the new " + label + "…")
-    if fast.read_partition(port, name, 0, count, lambda *_: None, progress=_progress()) != digest:
+    if fast.read_partition(port, name, 0, count, lambda *_: None, progress=_progress(count * fast.BLOCK, "Checked")) != digest:
         raise RuntimeError("Jibo's " + name + " didn't read back as written.")
     return {"status": "verified"}
 
@@ -720,7 +732,7 @@ class FastWrites:
                 data[at - base:at - base + len(chunk)] = chunk
         try:
             self.fast.read_partition(self.port, device.partition, base // self.fast.BLOCK,
-                                     len(data) // self.fast.BLOCK, sink, progress=_progress())
+                                     len(data) // self.fast.BLOCK, sink, progress=_progress(len(data)))  # the caller's loop says the progress
         except self.fast.FastReadUnavailable:
             return device.read(offset, length)
         for i in range(end - first):
@@ -880,6 +892,7 @@ def tidy_skills(jibo, directory, source=None):
             if chunk != bytes(len(chunk)):  # keep the copy sparse
                 out.seek(offset)
                 out.write(chunk)
+            say(progress_line("Read", offset + len(chunk), size))
     # shortcut: GNU cp (Linux only); use a Python sparse copy when the Windows/macOS builds need this
     subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(raw), str(tidy)], check=True)
     jibo_images._replay_journal_on_copy(tidy)

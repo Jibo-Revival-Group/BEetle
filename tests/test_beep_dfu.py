@@ -760,16 +760,19 @@ class ModTests(unittest.TestCase):
         self.assertEqual(device.read(0, 100), disk[:100])  # small: the mailbox
         self.assertEqual(mailbox.reads, [100])
 
-    def test_a_slow_usb_port_is_named_once(self):
+    def test_a_slow_usb_port_is_named_once_and_progress_is_said_about_once_a_second(self):
         said = []
         self.addCleanup(beep_dfu._slow_port_said.clear)
         with unittest.mock.patch.object(beep_dfu, "say", said.append), \
-                unittest.mock.patch.object(beep_dfu.time, "monotonic", side_effect=[0, 1, 30, 31, 32]):
-            progress = beep_dfu._progress()
+                unittest.mock.patch.object(beep_dfu.time, "monotonic", side_effect=[0, 1, 30, 31, 31.5, 31.6]):
+            progress = beep_dfu._progress(10 << 20, "Wrote")
             progress(4 << 20)  # 4 MiB in 1 s: fine
             progress(2 << 20)  # a new read, 2 MiB in 30 s: slow
             progress(3 << 20)
-        self.assertEqual(said, [beep_dfu.SLOW_PORT])
+            progress(7 << 20)  # half a second later: no line
+            progress(10 << 20)  # the end always gets one
+        self.assertEqual(said, ["Wrote 4.0/10.0 MiB", beep_dfu.SLOW_PORT, "Wrote 2.0/10.0 MiB", "Wrote 3.0/10.0 MiB",
+                                "Wrote 10.0/10.0 MiB"])
 
 
 class PackageTests(unittest.TestCase):
