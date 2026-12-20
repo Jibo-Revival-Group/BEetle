@@ -722,6 +722,8 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     say("Setting Jibo's mode, Wi-Fi network and update server…")
     var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
+    if var.get("phoenix_hosts_removed"):
+        say("Took Phoenix's server names out of Jibo's hosts file.")
     order = bench.write_order({slot: reference(slot) or jibo.system(slot) for slot in bench.SLOTS})
     # BEam goes on over USB like BEnch, for every robot, replacing every skill folder (stock's, Phoenix's or any
     # other). Every robot ends in oobe mode and needs BEam's setup skill, so without a way to write only changed
