@@ -706,10 +706,13 @@ def fast_write(fast, port, name, image, label, digest):
 
 
 class FastWrites:
-    """A block mailbox device whose writes of 1 MiB or more go over the fast bulk write (the mailbox writes
-    ~0.1 MB/s). The same checks as the mailbox's own write: the blocks on Jibo must still be the ones last read,
-    and every block must read back as written."""
+    """A block mailbox device whose reads, hash checks and writes go over the fast bulk read and write when the
+    loader has them (the mailbox costs ~1 s per request and moves ~0.1-0.5 MB/s). The same checks as the
+    mailbox's own: only blocks last read or hashed through this device are written, Jibo's SHA-256 of every
+    transfer must equal ours, and callers check every written block again afterwards."""
     write_units = 16384  # jibo_bench._write: 64 MiB per write, so per-request overhead doesn't dominate
+    window = 16384  # jibo_bench._differing: 64 MiB per hash check
+    gap = 1024  # ...reading through gaps up to 4 MiB (~0.14 s): another request costs ~0.2 s on the robot
 
     def __init__(self, device, fast, port):
         self.device, self.fast, self.port = device, fast, port
@@ -717,14 +720,12 @@ class FastWrites:
     def __getattr__(self, name):
         return getattr(self.device, name)
 
-    def read(self, offset, length):
-        """Reads of 1 MiB or more (e.g. all of var before the settings edit) over the fast bulk read; the mailbox
-        reads ~0.5 MB/s. Records each block's hash like the mailbox does, so later writes keep their check."""
+    def _blocks(self, first, end):
+        """4 KiB blocks [first, end) over the fast read, each one's hash recorded in seen like the mailbox does
+        (so later writes keep their check); None when the fast read can't serve them."""
         device, size = self.device, 4096
-        if not self.fast or length < 1 << 20 or offset < 0 or \
-                device.partition not in getattr(self.fast, "PARTITIONS", ()):
-            return device.read(offset, length)
-        first, end = offset // size, -(-(offset + length) // size)
+        if not self.fast or device.partition not in getattr(self.fast, "PARTITIONS", ()):
+            return None
         base, data = first * size, bytearray((end - first) * size)
 
         def sink(kind, at, chunk):
@@ -732,24 +733,38 @@ class FastWrites:
                 data[at - base:at - base + len(chunk)] = chunk
         try:
             self.fast.read_partition(self.port, device.partition, base // self.fast.BLOCK,
-                                     len(data) // self.fast.BLOCK, sink, progress=_progress(len(data)))  # the caller's loop says the progress
+                                     len(data) // self.fast.BLOCK, sink, progress=_progress(len(data)))  # callers say the progress
         except self.fast.FastReadUnavailable:
-            return device.read(offset, length)
-        for i in range(end - first):
-            device.seen[first + i] = hashlib.sha256(data[i * size:(i + 1) * size]).digest()
-        return bytes(data[offset - base:offset - base + length])
+            return None
+        device.seen.update((first + i, hashlib.sha256(data[i * size:(i + 1) * size]).digest()) for i in range(end - first))
+        return data
+
+    def read(self, offset, length):
+        first, end = offset // 4096, -(-(offset + length) // 4096)
+        data = self._blocks(first, end) if offset >= 0 and length > 0 else None
+        if data is None:
+            return self.device.read(offset, length)
+        return bytes(data[offset - first * 4096:offset - first * 4096 + length])
+
+    def hashes(self, offset, count):
+        """Jibo's blocks hashed here from a fast read (whose SHA-256 Jibo computed too)."""
+        first = offset // 4096
+        data = self._blocks(first, first + count) if offset % 4096 == 0 and offset >= 0 and count > 0 else None
+        if data is None:
+            return self.device.hashes(offset, count)
+        return [self.device.seen[block] for block in range(first, first + count)]
 
     def write(self, offset, data):
         device, size = self.device, 4096
         first, count = offset // size, len(data) // size
-        if not self.fast or len(data) < 1 << 20 or offset % size or len(data) % size or \
+        if not self.fast or not data or offset % size or len(data) % size or \
                 device.partition not in getattr(self.fast, "WRITE_PARTITIONS", ()):
             return device.write(offset, data)
         expected = [device.seen.get(block) for block in range(first, first + count)]
         if None in expected:
             return device.write(offset, data)  # the mailbox refuses it with its own reason
-        # No hash round trips here: each costs ~1 s over the mailbox, and every caller hashed these blocks just
-        # before (seen) and checks all written blocks again afterwards (install_image, apply_edit, var, tidy).
+        # No hash round trips here: every caller hashed these blocks just before (seen) and checks all written
+        # blocks again afterwards (install_image, apply_edit, var, tidy).
         try:
             written = self.fast.write_partition(self.port, device.partition, offset // self.fast.BLOCK,
                                                 len(data) // self.fast.BLOCK, io.BytesIO(data))
@@ -905,7 +920,7 @@ def tidy_skills(jibo, directory, source=None):
                             if x[i:i + bench.BLOCK] != y[i:i + bench.BLOCK]]
     stream, local = bench._image_units(raw)
     with stream:  # Jibo must still hold what was read (also lets the mailbox write these blocks)
-        if bench._differing(device, changed, local):
+        if bench._differing(device, changed, local, say):
             raise RuntimeError("Jibo's skills partition doesn't match what BEep read, so nothing was written. "
                                "Run Mod Jibo again.")
     raw.unlink()
@@ -913,7 +928,7 @@ def tidy_skills(jibo, directory, source=None):
     stream, local = bench._image_units(tidy)
     with stream:
         bench._write(device, local, changed, say)
-        if bench._differing(device, changed, local):
+        if bench._differing(device, changed, local, say):
             raise RuntimeError(PARTWAY + "Jibo's skills partition didn't read back as tidied.")
     return tidy
 

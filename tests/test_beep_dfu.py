@@ -478,7 +478,7 @@ class FakeBench:
 
         class BlockRpc:
             def __init__(self, transport, name):
-                self.name = name
+                self.name = self.partition = name
 
             def read(self, offset, length):
                 events.append(("read", self.name, offset, length))
@@ -708,7 +708,7 @@ class ModTests(unittest.TestCase):
             self.run_mod(api)
         self.assertNotIn("write-var", bench.names())
 
-    def test_big_mailbox_writes_go_over_the_fast_write_without_hash_round_trips(self):
+    def test_mailbox_writes_go_over_the_fast_write_without_hash_round_trips(self):
         fast, disk = self.fast_writer()
         sha = lambda data: hashlib.sha256(data).digest()  # noqa: E731
 
@@ -730,12 +730,13 @@ class ModTests(unittest.TestCase):
         self.assertEqual(disk["skills"], big)
         self.assertEqual(mailbox.calls, [])  # callers check every written block afterwards
         self.assertEqual(mailbox.seen[1], sha(b"\1" * 4096))
-        device.write(0, bytes(4096))  # small: the mailbox
+        device.write(0, bytes(4096))  # small ones too
+        self.assertEqual((mailbox.calls, disk["skills"]), ([], bytes(4096)))
         del mailbox.seen[300]  # never read or hashed: the mailbox refuses it with its own reason
         device.write(1 << 20, big)
-        self.assertEqual([c[0] for c in mailbox.calls], ["mailbox", "mailbox"])
+        self.assertEqual([c[0] for c in mailbox.calls], ["mailbox"])
 
-    def test_big_mailbox_reads_go_over_the_fast_read_and_keep_block_hashes(self):
+    def test_mailbox_reads_and_hashes_go_over_the_fast_read_and_keep_block_hashes(self):
         disk = bytes(range(256)) * (5 << 12)  # 5 MiB of var
 
         class Fast:
@@ -752,13 +753,19 @@ class ModTests(unittest.TestCase):
                 self.reads.append(length)
                 return disk[offset:offset + length]
 
+            def hashes(self, offset, count):
+                self.reads.append("hashes")
+
         mailbox = Mailbox()
         device = beep_dfu.FastWrites(mailbox, Fast, "1-2")
         self.assertEqual(device.read(4100, 3 << 20), disk[4100:4100 + (3 << 20)])
-        self.assertEqual(mailbox.reads, [])
         self.assertEqual(mailbox.seen[1], hashlib.sha256(disk[4096:8192]).digest())
-        self.assertEqual(device.read(0, 100), disk[:100])  # small: the mailbox
-        self.assertEqual(mailbox.reads, [100])
+        self.assertEqual(device.read(0, 100), disk[:100])  # small ones too
+        self.assertEqual(device.hashes(8192, 3), [hashlib.sha256(disk[b * 4096:(b + 1) * 4096]).digest() for b in (2, 3, 4)])
+        self.assertEqual(mailbox.reads, [])  # no ~1 s mailbox round trips
+        Fast.PARTITIONS = ()  # a loader without the fast read: the mailbox
+        device.read(0, 100), device.hashes(0, 1)
+        self.assertEqual(mailbox.reads, [100, "hashes"])
 
     def test_a_slow_usb_port_is_named_once_and_progress_is_said_about_once_a_second(self):
         said = []
