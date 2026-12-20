@@ -743,6 +743,31 @@ class ModTests(unittest.TestCase):
         device.write(0, big)
         self.assertEqual([c[0] for c in mailbox.calls[2:]], ["mailbox", "hashes", "mailbox"])
 
+    def test_big_mailbox_reads_go_over_the_fast_read_and_keep_block_hashes(self):
+        disk = bytes(range(256)) * (5 << 12)  # 5 MiB of var
+
+        class Fast:
+            PARTITIONS, BLOCK, FastReadUnavailable = ("var",), 512, LookupError
+
+            @staticmethod
+            def read_partition(port, name, start, count, sink, progress=None):
+                sink("data", start * 512, disk[start * 512:(start + count) * 512])
+
+        class Mailbox:
+            partition, seen, reads = "var", {}, []
+
+            def read(self, offset, length):
+                self.reads.append(length)
+                return disk[offset:offset + length]
+
+        mailbox = Mailbox()
+        device = beep_dfu.FastWrites(mailbox, Fast, "1-2")
+        self.assertEqual(device.read(4100, 3 << 20), disk[4100:4100 + (3 << 20)])
+        self.assertEqual(mailbox.reads, [])
+        self.assertEqual(mailbox.seen[1], hashlib.sha256(disk[4096:8192]).digest())
+        self.assertEqual(device.read(0, 100), disk[:100])  # small: the mailbox
+        self.assertEqual(mailbox.reads, [100])
+
     def test_a_slow_usb_port_is_named_once(self):
         said = []
         self.addCleanup(beep_dfu._slow_port_said.clear)

@@ -703,6 +703,28 @@ class FastWrites:
     def __getattr__(self, name):
         return getattr(self.device, name)
 
+    def read(self, offset, length):
+        """Reads of 1 MiB or more (e.g. all of var before the settings edit) over the fast bulk read; the mailbox
+        reads ~0.5 MB/s. Records each block's hash like the mailbox does, so later writes keep their check."""
+        device, size = self.device, 4096
+        if not self.fast or length < 1 << 20 or offset < 0 or \
+                device.partition not in getattr(self.fast, "PARTITIONS", ()):
+            return device.read(offset, length)
+        first, end = offset // size, -(-(offset + length) // size)
+        base, data = first * size, bytearray((end - first) * size)
+
+        def sink(kind, at, chunk):
+            if kind == "data":  # "zero" ranges are already zero
+                data[at - base:at - base + len(chunk)] = chunk
+        try:
+            self.fast.read_partition(self.port, device.partition, base // self.fast.BLOCK,
+                                     len(data) // self.fast.BLOCK, sink, progress=_progress())
+        except self.fast.FastReadUnavailable:
+            return device.read(offset, length)
+        for i in range(end - first):
+            device.seen[first + i] = hashlib.sha256(data[i * size:(i + 1) * size]).digest()
+        return bytes(data[offset - base:offset - base + length])
+
     def write(self, offset, data):
         device, size = self.device, 4096
         first, count = offset // size, len(data) // size
