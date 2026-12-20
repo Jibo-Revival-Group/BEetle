@@ -15,9 +15,9 @@ run as a separate program so the app itself never needs administrator rights.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
   beep_dfu.py mod             Mod Jibo: {"backup", "ssid", "password", "open"} on stdin. backup is "personal", "full"
                               (or true) or false for none. Then
-                              5x1's system and services (BEnch) over USB, and in one var edit: mode normal (a Jibo that was
-                              never set up stays in setup mode and also gets BEam), Wi-Fi, and BEaker for updates.
-                              The owner then runs a software update from Settings (or the setup screens).
+                              5x1's system and services (BEnch) and skills (BEam, replacing every skill folder) over
+                              USB, and in one var edit: mode oobe, Wi-Fi, and BEaker for updates. The owner then
+                              unplugs USB, presses RESET and follows 5x1's setup screens.
 
 Every USB step takes {"slow": true} on stdin for slow mode: no RAM loader, raw eMMC through ShofEL while Jibo
 stays in RCM (much slower reads; var edits write only the changed blocks). When the RAM loader won't start, the
@@ -489,11 +489,10 @@ LAYOUT = ("This Jibo's storage isn't laid out like the Jibos BEep knows, so BEep
           "Nothing on Jibo was changed.")
 PARTWAY = ("BEep stopped partway through installing 5x1. Put Jibo back in RCM mode and run Mod Jibo again to finish. "
            "Until then he may not start.\n\nDetails: ")
-NO_SETUP = ("This Jibo was never set up, so he also needs 5x1's setup screens, and the USB program BEep started on him "
-            "can't add them. Nothing on Jibo was changed. Update BEep, put Jibo back in RCM mode and try again.")
-NO_SETUP_SLOW = ("This Jibo was never set up, so he also needs 5x1's setup screens. In slow mode BEep can only add them "
-                 "from a full backup made in the same run. Nothing on Jibo was changed. Run Mod Jibo again and choose "
-                 "Full backup.")
+NO_SETUP = ("Mod Jibo leaves Jibo in 5x1's setup screens, and the USB program BEep started on him can't put them on. "
+            "Nothing on Jibo was changed. Update BEep, put Jibo back in RCM mode and try again.")
+NO_SETUP_SLOW = ("Mod Jibo leaves Jibo in 5x1's setup screens. In slow mode BEep can only put them on from a full backup "
+                 "made in the same run. Nothing on Jibo was changed. Run Mod Jibo again and choose Full backup.")
 
 
 def say(line):
@@ -724,9 +723,9 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
     order = bench.write_order({slot: reference(slot) or jibo.system(slot) for slot in bench.SLOTS})
-    # BEam goes on over USB like BEnch, for every robot. Without a way to write only changed blocks into the skills
-    # partition (old loader, or slow mode with no backup to edit), a set-up Jibo gets BEam from the Settings update
-    # instead; a never-set-up Jibo can't finish without it, so he is refused as before.
+    # BEam goes on over USB like BEnch, for every robot, replacing every skill folder (stock's, Phoenix's or any
+    # other). Every robot ends in oobe mode and needs BEam's setup skill, so without a way to write only changed
+    # blocks into the skills partition (old loader, or slow mode with no backup to edit) he is refused.
     beam = {}
     can_beam = jibo.device("skills") is not None and not (jibo.slow and not reference("skills"))
     if var["oobe"] and not can_beam:

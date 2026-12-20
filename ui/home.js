@@ -63,7 +63,7 @@ const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(
 const TOOLS = {
     mod: {
         title: 'Mod Jibo', go: 'Mod Jibo', usb: true,
-        text: "Puts 5x1 on Jibo over USB: an optional backup first, then all of 5x1 and your Wi-Fi network. His memories stay. Jibo must be in RCM mode on USB.",
+        text: "Puts 5x1 on Jibo over USB: an optional backup first, then all of 5x1 (his old skills and system are replaced) and your Wi-Fi network. He then starts in 5x1's setup screens. His memories, photos and calibration stay. Jibo must be in RCM mode on USB.",
         busy: 'Putting 5x1 on Jibo… keep him plugged in.'
     },
     convert: {

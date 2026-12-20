@@ -81,7 +81,7 @@ test("when Jibo's fast USB program won't start, BEep asks, then runs the same st
 });
 
 test("Mod Jibo's last screen tells the owner how to finish, in numbered steps", async () => {
-    for (const [oobe, expected] of [[false, /open Settings on his screen and run a software update/], [true, /setup screens/]]) {
+    for (const [oobe, expected] of [[true, /setup screens/]]) {
         const els = {};
         const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
             querySelectorAll: () => [], createElement: () => element() };
@@ -108,7 +108,7 @@ test("Mod Jibo's last screen tells the owner how to finish, in numbered steps", 
         assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['mod', { backup: false, ssid: 'Home', password: 'hunter22', open: false }]]);
         assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1. To finish:'); // no backup: no size
         assert.strictEqual(els.modNext.hidden, false);
-        assert.match(els.modNext.textContent, /^1\. Press the RESET button/);
+        assert.match(els.modNext.textContent, /^1\. Unplug the USB cable, then press the RESET button/);
         assert.match(els.modNext.textContent, expected);
         assert.strictEqual(els.password.value, ''); // the form forgets the password once it's sent
     }

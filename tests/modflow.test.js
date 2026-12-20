@@ -59,27 +59,15 @@ function fakeIo(results) {
 
 test('Mod Jibo: one USB step with the answers, then what the owner does next (no network part)', async () => {
     const answers = { backup: true, ssid: 'Home', password: 'hunter22', open: false };
-    const io = fakeIo([{ ok: true, ssid: 'Home', mode: 'normal', oobe: false }]);
+    const io = fakeIo([{ ok: true, ssid: 'Home', mode: 'oobe', oobe: true, beam: true }]);
     const outcome = await modflow.runMod(io, answers);
     assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: true, ssid: 'Home', password: 'hunter22', open: false }]]);
     assert.strictEqual(outcome.step, 'installed');
     assert.strictEqual(answers.password, ''); // not kept once the USB part is done
-    assert.match(outcome.next[0], /RESET/);
-    assert.match(outcome.next[1], /open Settings on his screen and run a software update/);
-    assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
-});
-
-test('Mod Jibo: with 5x1\'s skills written over USB there is no update to run', async () => {
-    const outcome = await modflow.runMod(fakeIo([{ ok: true, mode: 'normal', oobe: false, beam: true }]), { ssid: 'Home', password: 'pw' });
-    assert.match(outcome.next[0], /RESET/);
-    assert.match(outcome.next[1], /nothing else to install/);
-    assert.doesNotMatch(outcome.next.join(' '), /software update/);
-});
-
-test('Mod Jibo: a Jibo that was never set up finishes in his setup screens', async () => {
-    const outcome = await modflow.runMod(fakeIo([{ ok: true, mode: 'oobe', oobe: true }]), { ssid: 'Home', password: 'pw' });
+    assert.match(outcome.next[0], /Unplug the USB cable, then press the RESET button/);
     assert.match(outcome.next[1], /setup screens/);
-    assert.doesNotMatch(outcome.next.join(' '), /Settings/);
+    assert.doesNotMatch(outcome.next.join(' '), /software update|Settings|Convert/); // nothing over the network
+    assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
 test('Mod Jibo: slow mode retry, and a failure is passed on', async () => {

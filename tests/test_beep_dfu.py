@@ -444,7 +444,7 @@ class FakeBench:
             text = Path(source).read_text().rstrip("\0")
             events.append(("edit-var", text, ssid, password))
             Path(destination).write_text(text + "|bench")
-            mode = "oobe" if self.mode == "oobe" else "normal"
+            mode = "oobe"  # like the toolkit: every robot ends in setup mode
             return {"previous_mode": self.mode, "mode": mode, "oobe": mode == "oobe"}
 
         def write_order(sources):
@@ -539,7 +539,7 @@ class ModTests(unittest.TestCase):
             ("install", "rootfsB", "rootfs-image"), ("install", "rootfsA", "rootfs-image"),
             ("install", "services", "services-image"), ("write-var", "var", "backup-var.img", "backed-up-var|bench")])
         self.assertEqual((result["mode"], result["oobe"], result["setup_skill"], result["beam"], result["ssid"]),
-                         ("normal", False, False, True, "Home"))
+                         ("oobe", True, True, True, "Home"))
         self.assertNotIn("hunter22", json.dumps(result))
         self.assertTrue(Path(result["backup_file"]).is_file())  # the backup stays
         self.assertEqual(result["backup_bytes"], Path(result["backup_file"]).stat().st_size)
@@ -576,20 +576,15 @@ class ModTests(unittest.TestCase):
         self.assertIn(("order", {"rootfsA": "rootfsA", "rootfsB": "rootfsB"}), bench.events)
         self.assertFalse(api.calls)  # nothing through the old whole-partition path
 
-    def test_an_older_loader_writes_system_services_and_var_whole_and_never_reads_the_system(self):
-        api, bench = FakeToolkit("dfu"), FakeBench(self, mailbox=False)
-        self.run_mod(api)
-        self.assertEqual(api.calls, [("read-var", "1-2"), ("flash", ["rootfsB"], True), ("flash", ["rootfsA"], True),
-                                     ("flash", ["services"], True), ("write-var", "var|bench", True)])
-        self.assertIn(("order", {"rootfsA": None, "rootfsB": None}), bench.events)
-        self.assertFalse(list(api.BACKUP_ROOT.glob("var-backup-*")))
-
-    def test_a_never_set_up_robot_on_an_older_loader_is_left_unchanged(self):
-        api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe", mailbox=False)
-        with self.assertRaisesRegex(RuntimeError, "never set up.*Nothing on Jibo was changed"):
-            self.run_mod(api)
-        self.assertFalse([c for c in api.calls if c[0] in ("flash", "write-var")])
-        self.assertNotIn("build", bench.names())
+    def test_on_an_older_loader_every_robot_is_left_unchanged(self):
+        # Every robot ends in setup mode, which needs BEam's setup skill, and an older loader can't write it.
+        for mode in ("oobe", "int-developer", "normal"):
+            with self.subTest(mode=mode):
+                api, bench = FakeToolkit("dfu"), FakeBench(self, mode=mode, mailbox=False)
+                with self.assertRaisesRegex(RuntimeError, "setup screens.*Nothing on Jibo was changed"):
+                    self.run_mod(api)
+                self.assertFalse([c for c in api.calls if c[0] in ("flash", "write-var")])
+                self.assertNotIn("build", bench.names())
 
     def test_any_system_version_is_installed_but_an_unknown_layout_is_left_unchanged(self):
         # No version gate any more: the system is replaced too. Unequal root slots (or a missing partition) aren't a Jibo BEep knows.
