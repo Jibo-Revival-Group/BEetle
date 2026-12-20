@@ -671,6 +671,90 @@ class ModTests(unittest.TestCase):
         self.assertEqual(bench.names(), ["offer", "offer"])
 
 
+    def fast_writer(self, refuse=(), corrupt=()):
+        """A stand-in for the toolkit's fast write: it keeps what was written per partition."""
+        fast, disk = types.ModuleType("jibo_fast_read"), {}
+        fast.BLOCK, fast.WRITE_PARTITIONS = 512, ("var", "services", "skills", "rootfsA", "rootfsB")
+        fast.FastReadUnavailable = type("FastReadUnavailable", (Exception,), {})
+        fast.available = lambda listing: True
+
+        def write_partition(port, name, start, count, source, progress=None):
+            if name in refuse:
+                raise fast.FastReadUnavailable("refused")
+            disk[name] = source.read()
+            return hashlib.sha256(disk[name]).hexdigest()
+
+        def read_partition(port, name, start, count, sink, progress=None):
+            return hashlib.sha256(disk[name] + (b"x" if name in corrupt else b"")).hexdigest()
+        fast.write_partition, fast.read_partition = write_partition, read_partition
+        return fast, disk
+
+    def test_the_fast_write_installs_system_and_services_whole_and_reads_them_back(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self)
+        fast, disk = self.fast_writer(refuse=("rootfsA",))
+        with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}):
+            self.run_mod(api)
+        self.assertEqual(sorted(disk), ["rootfsB", "services"])
+        self.assertEqual(disk["services"], b"services-image")
+        # the refused slot goes the regular way; var stays a changed-blocks write
+        self.assertEqual([e[:2] for e in bench.events if e[0] in ("install", "write-var")],
+                         [("install", "rootfsA"), ("write-var", "var")])
+
+    def test_a_fast_write_that_doesnt_read_back_stops_partway(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self)
+        fast, _ = self.fast_writer(corrupt=("rootfsA",))
+        with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}), \
+                self.assertRaisesRegex(RuntimeError, "(?s)stopped partway.*rootfsA didn't read back"):
+            self.run_mod(api)
+        self.assertNotIn("write-var", bench.names())
+
+    def test_big_mailbox_writes_go_over_the_fast_write_with_the_same_checks(self):
+        fast, disk = self.fast_writer()
+        sha = lambda data: hashlib.sha256(data).digest()  # noqa: E731
+
+        class Mailbox:
+            partition, seen, calls, lost = "skills", {}, [], True  # lost: Jibo drops the fast write
+
+            def hashes(self, offset, count):
+                self.calls.append(("hashes", offset, count))
+                written = b"" if self.lost else disk.get("skills", b"")
+                found = [sha(written[(b - 1) * 4096:b * 4096]) if 1 <= b <= 256 and written else sha(bytes(4096))
+                         for b in range(offset // 4096, offset // 4096 + count)]
+                self.seen.update(zip(range(offset // 4096, offset // 4096 + count), found))  # like BlockRpc
+                return found
+
+            def write(self, offset, data):
+                self.calls.append(("mailbox", offset, len(data)))
+
+        mailbox = Mailbox()
+        mailbox.seen.update({b: sha(bytes(4096)) for b in range(512)})
+        device = beep_dfu.FastWrites(mailbox, fast, "1-2")
+        big = b"\1" * (1 << 20)
+        with self.assertRaisesRegex(RuntimeError, "skills didn't read back"):
+            device.write(4096, big)
+        self.assertEqual(disk["skills"], big)
+        mailbox.lost = False
+        disk.clear()  # Jibo still has what was last read
+        mailbox.calls.clear()
+        device.write(4096, big)
+        self.assertEqual(mailbox.calls, [("hashes", 4096, 256), ("hashes", 4096, 256)])
+        device.write(0, bytes(4096))  # small: the mailbox
+        mailbox.seen[3] = b"old"  # changed since read: the mailbox refuses it with its own reason
+        device.write(0, big)
+        self.assertEqual([c[0] for c in mailbox.calls[2:]], ["mailbox", "hashes", "mailbox"])
+
+    def test_a_slow_usb_port_is_named_once(self):
+        said = []
+        self.addCleanup(beep_dfu._slow_port_said.clear)
+        with unittest.mock.patch.object(beep_dfu, "say", said.append), \
+                unittest.mock.patch.object(beep_dfu.time, "monotonic", side_effect=[0, 1, 30, 31, 32]):
+            progress = beep_dfu._progress()
+            progress(4 << 20)  # 4 MiB in 1 s: fine
+            progress(2 << 20)  # a new read, 2 MiB in 30 s: slow
+            progress(3 << 20)
+        self.assertEqual(said, [beep_dfu.SLOW_PORT])
+
+
 class PackageTests(unittest.TestCase):
     """BEaker's offer and the package download, against a fake BEaker on this computer."""
 

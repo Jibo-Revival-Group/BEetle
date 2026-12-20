@@ -29,6 +29,7 @@ Progress is plain text; the last line is `BEEP_RESULT {json}`.
 """
 import copy
 import hashlib
+import io
 import json
 import os
 import re
@@ -37,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -302,10 +304,23 @@ def fast_reader(api, port):
     return jibo_fast_read if jibo_fast_read.available(listing) else None
 
 
-def _stopped(*_):
-    """The fast reader's progress callback: ends the skills read when the owner pressed Stop."""
-    if STOP.is_set() and _stage["stoppable"]:
-        raise RuntimeError("Stopped.")
+SLOW_PORT = ("Jibo is plugged into a slow USB port on this computer, so this will take hours. Stop, plug Jibo's cable "
+             "into a different USB port (usually one on the back of the computer, near the top), then start again.")
+_slow_port_said = []
+
+
+def _progress():
+    """A fast transfer's progress callback: ends the skills read when the owner pressed Stop, and says once when
+    the USB port is slow (some computers' chipset ports move ~0.06 MB/s; the CPU's own ports ~30 MB/s)."""
+    start = time.monotonic()
+
+    def progress(done=0):
+        if STOP.is_set() and _stage["stoppable"]:
+            raise RuntimeError("Stopped.")
+        if done >= 1 << 20 and not _slow_port_said and done / max(time.monotonic() - start, 1e-6) < 1 << 20:
+            _slow_port_said.append(True)
+            say(SLOW_PORT)
+    return progress
 
 
 def _pack(api, writer, name, image, sha256=None):
@@ -345,7 +360,7 @@ def fast_stage(api, port, fast, available):
                         sink(kind, offset, value)
                         copy.write(value) if kind == "data" else copy.seek(value, 1)
                     digest = fast.read_partition(port, name, 0, size // fast.BLOCK, tee if copy else sink,
-                                                 progress=_stopped)
+                                                 progress=_progress())
                     if copy:
                         copy.truncate()
             except fast.FastReadUnavailable as exc:
@@ -615,12 +630,15 @@ class FastJibo:
         _, _, self.tag, listing = api._dfu_context(port, self.dfu_util, include_output=True)
         self.sizes = {name: item.get("size_bytes") for name, item in api.available_backup_partitions(port)[2].items()}
         self.blocks = block_mailbox(port, listing, self.dfu_util)
+        self.fast = fast_reader(api, port)
 
     def unique(self):
         return self.api._has_unique_device_tag(self.tag)
 
     def device(self, name):
-        return self.blocks(name) if self.blocks else None
+        if not self.blocks:
+            return None
+        return FastWrites(self.blocks(name), self.fast, self.port) if self.fast else self.blocks(name)
 
     def read_var(self, directory):
         if self.blocks:
@@ -633,6 +651,11 @@ class FastJibo:
 
     def write(self, name, image, label):
         import jibo_bench
+        if self.fast and name in getattr(self.fast, "WRITE_PARTITIONS", ()):  # never recovery
+            try:
+                return fast_write(self.fast, self.port, name, image, label, self.api.images.sha256_file(image))
+            except self.fast.FastReadUnavailable as exc:  # refused before anything was written
+                say("The fast USB write can't write " + name + " (" + str(exc) + "), so BEep writes it the regular way.")
         if self.blocks:
             return jibo_bench.install_image(self.device(name), image, log=say, label=label)
         say("This Jibo's USB program writes whole partitions, so BEep writes all of 5x1's " + label + " and reads it back.")
@@ -653,6 +676,51 @@ class FastJibo:
         if result.get("status") not in ("verified", "unchanged"):
             raise RuntimeError("Jibo's settings were not saved: " + str(result.get("status")))
         return result
+
+
+def fast_write(fast, port, name, image, label, digest):
+    """The whole image over the fast bulk write. Jibo's SHA-256 of what he wrote and a fast read back of the
+    partition both have to match the image."""
+    image = Path(image)
+    count = image.stat().st_size // fast.BLOCK
+    say("Writing 5x1's {} ({} MiB)…".format(label, image.stat().st_size >> 20))
+    with image.open("rb") as source:
+        if fast.write_partition(port, name, 0, count, source, progress=_progress()) != digest:
+            raise RuntimeError("Jibo's " + name + " didn't receive 5x1's " + label + " intact.")
+    say("Checking the new " + label + "…")
+    if fast.read_partition(port, name, 0, count, lambda *_: None, progress=_progress()) != digest:
+        raise RuntimeError("Jibo's " + name + " didn't read back as written.")
+    return {"status": "verified"}
+
+
+class FastWrites:
+    """A block mailbox device whose writes of 1 MiB or more go over the fast bulk write (the mailbox writes
+    ~0.1 MB/s). The same checks as the mailbox's own write: the blocks on Jibo must still be the ones last read,
+    and every block must read back as written."""
+    def __init__(self, device, fast, port):
+        self.device, self.fast, self.port = device, fast, port
+
+    def __getattr__(self, name):
+        return getattr(self.device, name)
+
+    def write(self, offset, data):
+        device, size = self.device, 4096
+        first, count = offset // size, len(data) // size
+        if not self.fast or len(data) < 1 << 20 or offset % size or len(data) % size or \
+                device.partition not in getattr(self.fast, "WRITE_PARTITIONS", ()):
+            return device.write(offset, data)
+        expected = [device.seen.get(block) for block in range(first, first + count)]
+        if None in expected or device.hashes(offset, count) != expected:
+            return device.write(offset, data)  # the mailbox refuses it with its own reason
+        try:
+            written = self.fast.write_partition(self.port, device.partition, offset // self.fast.BLOCK,
+                                                len(data) // self.fast.BLOCK, io.BytesIO(data))
+        except self.fast.FastReadUnavailable:  # refused before anything was written
+            self.fast = None
+            return device.write(offset, data)
+        blocks = [hashlib.sha256(data[i:i + size]).digest() for i in range(0, len(data), size)]
+        if written != hashlib.sha256(data).hexdigest() or device.hashes(offset, count) != blocks:
+            raise RuntimeError("Jibo's {} didn't read back as written.".format(device.partition))
 
 
 class SlowJibo:
