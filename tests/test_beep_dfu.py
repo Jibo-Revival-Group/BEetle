@@ -347,16 +347,16 @@ class StepsTests(unittest.TestCase):
             self.assertEqual(reader.read(name, 0, 1 << 20), api.content(name))
         self.assertLess(result["bytes"], 5 * 4096)  # 4 blocks with data of 29; the empty ones cost a few bytes each
 
-    def test_when_the_fast_reader_cant_serve_a_partition_the_rest_is_read_over_dfu(self):
+    def test_only_the_partition_the_fast_reader_cant_serve_is_read_over_dfu(self):
         api = self.Fast("dfu")
-        fast, reads = self.fast_reader(api, unavailable=("skills",))
+        fast, reads = self.fast_reader(api, unavailable=("rootfsA",))
         with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}):
             result = beep_dfu.backup(api, {"version": "9.9.9"})
         self.assertEqual([r[1] for r in reads], ["rootfsA", "var", "skills"])
-        self.assertEqual(api.calls, [("backup", ("skills",), "1-2")])
+        self.assertEqual(api.calls, [("backup", ("rootfsA",), "1-2")])  # var and skills stay on the fast read
         reader = jibo_j5b.Reader(result["file"])
         self.assertEqual(list(reader.partitions), ["rootfsA", "var", "skills"])
-        self.assertEqual(reader.read("skills", 0, 1 << 20), api.content("skills"))
+        self.assertEqual(reader.read("rootfsA", 0, 1 << 20), api.content("rootfsA"))
 
     def test_stop_ends_the_running_transfer_only_during_the_skills_read(self):
         self.addCleanup(beep_dfu.STOP.clear)

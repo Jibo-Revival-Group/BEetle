@@ -330,12 +330,12 @@ def dfu_stage(api, port):
 
 def fast_stage(api, port, fast, available):
     """The fast USB reader streams each partition straight into the .j5b, its empty blocks already marked.
-    var is also kept as a temporary image to read Jibo's name from. When the fast read turns out not to work
-    here before sending anything, the rest is read the regular way."""
+    var is also kept as a temporary image to read Jibo's name from. A partition the fast read can't serve
+    (it says so before sending anything) is read the regular way; the next one tries the fast read again."""
     def stage(writer, names, work):
         robot_name = None
         Path(work).mkdir(parents=True, exist_ok=True)
-        for index, name in enumerate(names):
+        for name in names:
             size = available[name]["size_bytes"]
             say("Reading " + name + "…")
             sink = writer.begin(name, size)
@@ -350,8 +350,9 @@ def fast_stage(api, port, fast, available):
                         copy.truncate()
             except fast.FastReadUnavailable as exc:
                 writer.abandon()
-                say("The fast USB read isn't available (" + str(exc) + "), so BEep reads the rest the regular way.")
-                return dfu_stage(api, port)(writer, names[index:], Path(work) / "dfu") or robot_name
+                say("The fast USB read can't read " + name + " (" + str(exc) + "), so BEep reads it the regular way.")
+                robot_name = dfu_stage(api, port)(writer, [name], Path(work) / "dfu") or robot_name
+                continue
             if writer.end() != digest:
                 raise RuntimeError("The backup of " + name + " didn't match what Jibo sent. Try the backup again.")
             if name == "var":
