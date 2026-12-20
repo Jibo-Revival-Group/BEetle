@@ -35,7 +35,7 @@ function rescan() {
 
 function createWindow() {
     win = new BrowserWindow({
-        width: 1200, height: 820, minWidth: 760, minHeight: 560, backgroundColor: '#0b1f2b', title: 'BEep',
+        width: 1200, height: 820, minWidth: 760, minHeight: 560, backgroundColor: '#0b1f2b', title: 'BEep (Test build)',
         icon: path.join(__dirname, 'build/icon.png'), autoHideMenuBar: true,
         webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, webviewTag: true }
     });
@@ -184,7 +184,8 @@ app.whenReady().then(() => {
     store = new finder.Store(path.join(app.getPath('userData'), 'robots.json'));
     createWindow();
     if (!CHECK) rescan();
-    if (!CHECK && (app.isPackaged || process.env.BEEP_UPDATE_FEED)) {
+    // Test builds (x.y.z-test.n) never update themselves, so a release can't replace one.
+    if (!CHECK && !app.getVersion().includes('-test') && (app.isPackaged || process.env.BEEP_UPDATE_FEED)) {
         setTimeout(checkForUpdate, 5000);
         setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
     }
