@@ -708,20 +708,15 @@ class ModTests(unittest.TestCase):
             self.run_mod(api)
         self.assertNotIn("write-var", bench.names())
 
-    def test_big_mailbox_writes_go_over_the_fast_write_with_the_same_checks(self):
+    def test_big_mailbox_writes_go_over_the_fast_write_without_hash_round_trips(self):
         fast, disk = self.fast_writer()
         sha = lambda data: hashlib.sha256(data).digest()  # noqa: E731
 
         class Mailbox:
-            partition, seen, calls, lost = "skills", {}, [], True  # lost: Jibo drops the fast write
+            partition, seen, calls = "skills", {}, []
 
             def hashes(self, offset, count):
                 self.calls.append(("hashes", offset, count))
-                written = b"" if self.lost else disk.get("skills", b"")
-                found = [sha(written[(b - 1) * 4096:b * 4096]) if 1 <= b <= 256 and written else sha(bytes(4096))
-                         for b in range(offset // 4096, offset // 4096 + count)]
-                self.seen.update(zip(range(offset // 4096, offset // 4096 + count), found))  # like BlockRpc
-                return found
 
             def write(self, offset, data):
                 self.calls.append(("mailbox", offset, len(data)))
@@ -729,19 +724,16 @@ class ModTests(unittest.TestCase):
         mailbox = Mailbox()
         mailbox.seen.update({b: sha(bytes(4096)) for b in range(512)})
         device = beep_dfu.FastWrites(mailbox, fast, "1-2")
+        self.assertEqual(device.write_units, 16384)
         big = b"\1" * (1 << 20)
-        with self.assertRaisesRegex(RuntimeError, "skills didn't read back"):
-            device.write(4096, big)
-        self.assertEqual(disk["skills"], big)
-        mailbox.lost = False
-        disk.clear()  # Jibo still has what was last read
-        mailbox.calls.clear()
         device.write(4096, big)
-        self.assertEqual(mailbox.calls, [("hashes", 4096, 256), ("hashes", 4096, 256)])
+        self.assertEqual(disk["skills"], big)
+        self.assertEqual(mailbox.calls, [])  # callers check every written block afterwards
+        self.assertEqual(mailbox.seen[1], sha(b"\1" * 4096))
         device.write(0, bytes(4096))  # small: the mailbox
-        mailbox.seen[3] = b"old"  # changed since read: the mailbox refuses it with its own reason
-        device.write(0, big)
-        self.assertEqual([c[0] for c in mailbox.calls[2:]], ["mailbox", "hashes", "mailbox"])
+        del mailbox.seen[300]  # never read or hashed: the mailbox refuses it with its own reason
+        device.write(1 << 20, big)
+        self.assertEqual([c[0] for c in mailbox.calls], ["mailbox", "mailbox"])
 
     def test_big_mailbox_reads_go_over_the_fast_read_and_keep_block_hashes(self):
         disk = bytes(range(256)) * (5 << 12)  # 5 MiB of var

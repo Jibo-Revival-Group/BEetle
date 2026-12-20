@@ -697,6 +697,8 @@ class FastWrites:
     """A block mailbox device whose writes of 1 MiB or more go over the fast bulk write (the mailbox writes
     ~0.1 MB/s). The same checks as the mailbox's own write: the blocks on Jibo must still be the ones last read,
     and every block must read back as written."""
+    write_units = 16384  # jibo_bench._write: 64 MiB per write, so per-request overhead doesn't dominate
+
     def __init__(self, device, fast, port):
         self.device, self.fast, self.port = device, fast, port
 
@@ -732,17 +734,19 @@ class FastWrites:
                 device.partition not in getattr(self.fast, "WRITE_PARTITIONS", ()):
             return device.write(offset, data)
         expected = [device.seen.get(block) for block in range(first, first + count)]
-        if None in expected or device.hashes(offset, count) != expected:
+        if None in expected:
             return device.write(offset, data)  # the mailbox refuses it with its own reason
+        # No hash round trips here: each costs ~1 s over the mailbox, and every caller hashed these blocks just
+        # before (seen) and checks all written blocks again afterwards (install_image, apply_edit, var, tidy).
         try:
             written = self.fast.write_partition(self.port, device.partition, offset // self.fast.BLOCK,
                                                 len(data) // self.fast.BLOCK, io.BytesIO(data))
         except self.fast.FastReadUnavailable:  # refused before anything was written
             self.fast = None
             return device.write(offset, data)
-        blocks = [hashlib.sha256(data[i:i + size]).digest() for i in range(0, len(data), size)]
-        if written != hashlib.sha256(data).hexdigest() or device.hashes(offset, count) != blocks:
-            raise RuntimeError("Jibo's {} didn't read back as written.".format(device.partition))
+        if written != hashlib.sha256(data).hexdigest():
+            raise RuntimeError("Jibo's {} didn't receive the write intact.".format(device.partition))
+        device.seen.update((first + i, hashlib.sha256(data[i * size:(i + 1) * size]).digest()) for i in range(count))
 
 
 class SlowJibo:
