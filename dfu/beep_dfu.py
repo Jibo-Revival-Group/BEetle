@@ -832,8 +832,14 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     image = bench.build_image(services, directory / "services.img", directory / "build", size=jibo.sizes["services"])
     if beam:  # first: it can still refuse (a partition that wasn't shut down cleanly) before anything is written
         say("Adding 5x1's skills and setup screens…")
-        bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                              reference=reference("skills"), log=say)
+        try:
+            bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
+                                  reference=reference("skills"), log=say)
+        except bench.BenchError as exc:
+            if "shut down cleanly" not in str(exc) or jibo.slow:
+                raise
+            bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
+                                  reference=tidy_skills(jibo, directory), log=say)
     try:
         for number, slot in enumerate(order, 1):
             say("Installing 5x1's system ({} of 2)…".format(number))
@@ -849,6 +855,43 @@ def install_5x1(api, jibo, wifi, saved, system, services):
         shutil.rmtree(folder, ignore_errors=True)
     return {"status": "installed", "previous_mode": var["previous_mode"], "mode": var["mode"], "oobe": var["oobe"],
             "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam) and var["oobe"], "beam": bool(beam)}
+
+
+def tidy_skills(jibo, directory):
+    """Skills wasn't shut down cleanly (RCM cuts his power): read all of it, let e2fsck replay its journal on a
+    copy (what Jibo's own boot would do), write the blocks that changed and read them back. Returns the tidy
+    copy, which now matches Jibo, for the edit to start from."""
+    import jibo_bench as bench
+    import jibo_images
+    device, size = jibo.device("skills"), jibo.sizes["skills"]
+    raw, tidy, step = directory / "skills-raw.img", directory / "skills-tidy.img", 64 << 20
+    say("Jibo's skills partition wasn't shut down cleanly, so BEep reads all of it ({} MiB) and tidies it up "
+        "first, like Jibo does when he starts…".format(size >> 20))
+    with raw.open("wb") as out:
+        out.truncate(size)
+        for offset in range(0, size, step):
+            chunk = device.read(offset, min(step, size - offset))
+            if chunk != bytes(len(chunk)):  # keep the copy sparse
+                out.seek(offset)
+                out.write(chunk)
+    # shortcut: GNU cp (Linux only); use a Python sparse copy when the Windows/macOS builds need this
+    subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(raw), str(tidy)], check=True)
+    jibo_images._replay_journal_on_copy(tidy)
+    changed = []
+    with raw.open("rb") as a, tidy.open("rb") as b:
+        for offset in range(0, size, step):
+            x, y = a.read(step), b.read(step)
+            if x != y:
+                changed += [(offset + i) // bench.BLOCK for i in range(0, len(x), bench.BLOCK)
+                            if x[i:i + bench.BLOCK] != y[i:i + bench.BLOCK]]
+    raw.unlink()
+    say("Writing the tidied {} KiB…".format(len(changed) * bench.BLOCK >> 10))
+    stream, local = bench._image_units(tidy)
+    with stream:
+        bench._write(device, local, changed, say)
+        if bench._differing(device, changed, local):
+            raise RuntimeError(PARTWAY + "Jibo's skills partition didn't read back as tidied.")
+    return tidy
 
 
 # -- Restoring a personal backup ----------------------------------------------------------------------------
