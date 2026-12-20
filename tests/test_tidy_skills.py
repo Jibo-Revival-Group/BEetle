@@ -21,13 +21,14 @@ class TidySkillsTests(unittest.TestCase):
             subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-O", jibo_bench.FEATURES, str(image), "64M"],
                            check=True)
             subprocess.run(["debugfs", "-w", "-R", "ssv state 0", str(image)], check=True, capture_output=True)
-            disk = bytearray(image.read_bytes())
+            disk = bytearray(image.read_bytes()) + bytearray(2560)  # like Jibo: not a whole 4 KiB block at the end
             sha = lambda b: hashlib.sha256(b).digest()  # noqa: E731
 
             class Device:
                 partition, writes = "skills", []
 
                 def read(self, offset, length):
+                    assert offset + length <= len(disk) - 2560, "outside the whole blocks"
                     return bytes(disk[offset:offset + length])
 
                 def write(self, offset, data):
@@ -47,7 +48,7 @@ class TidySkillsTests(unittest.TestCase):
                 jibo_bench.Ext4(Device().read, len(disk)).editable()
             tidy = beep_dfu.tidy_skills(Jibo(), work)
             self.assertTrue(Device.writes)
-            self.assertEqual(bytes(disk), tidy.read_bytes())
+            self.assertEqual(bytes(disk[:-2560]), tidy.read_bytes())
             jibo_bench.Ext4(Device().read, len(disk)).editable()  # clean now
             self.assertFalse((work / "skills-raw.img").exists())
 

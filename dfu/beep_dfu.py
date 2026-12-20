@@ -839,7 +839,7 @@ def install_5x1(api, jibo, wifi, saved, system, services):
             if "shut down cleanly" not in str(exc) or jibo.slow:
                 raise
             bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                                  reference=tidy_skills(jibo, directory), log=say)
+                                  reference=tidy_skills(jibo, directory, reference("skills")), log=say)
     try:
         for number, slot in enumerate(order, 1):
             say("Installing 5x1's system ({} of 2)…".format(number))
@@ -857,20 +857,22 @@ def install_5x1(api, jibo, wifi, saved, system, services):
             "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam) and var["oobe"], "beam": bool(beam)}
 
 
-def tidy_skills(jibo, directory):
+def tidy_skills(jibo, directory, source=None):
     """Skills wasn't shut down cleanly (RCM cuts his power): read all of it, let e2fsck replay its journal on a
     copy (what Jibo's own boot would do), write the blocks that changed and read them back. Returns the tidy
-    copy, which now matches Jibo, for the edit to start from."""
+    copy, which now matches Jibo, for the edit to start from. source: the backup just made, read instead of Jibo."""
     import jibo_bench as bench
     import jibo_images
     device, size = jibo.device("skills"), jibo.sizes["skills"]
     raw, tidy, step = directory / "skills-raw.img", directory / "skills-tidy.img", 64 << 20
+    size -= size % bench.BLOCK  # the tail after the last whole 4 KiB block isn't part of the filesystem
+    source = source or device
     say("Jibo's skills partition wasn't shut down cleanly, so BEep reads all of it ({} MiB) and tidies it up "
         "first, like Jibo does when he starts…".format(size >> 20))
     with raw.open("wb") as out:
         out.truncate(size)
         for offset in range(0, size, step):
-            chunk = device.read(offset, min(step, size - offset))
+            chunk = source.read(offset, min(step, size - offset))
             if chunk != bytes(len(chunk)):  # keep the copy sparse
                 out.seek(offset)
                 out.write(chunk)
@@ -884,6 +886,11 @@ def tidy_skills(jibo, directory):
             if x != y:
                 changed += [(offset + i) // bench.BLOCK for i in range(0, len(x), bench.BLOCK)
                             if x[i:i + bench.BLOCK] != y[i:i + bench.BLOCK]]
+    stream, local = bench._image_units(raw)
+    with stream:  # Jibo must still hold what was read (also lets the mailbox write these blocks)
+        if bench._differing(device, changed, local):
+            raise RuntimeError("Jibo's skills partition doesn't match what BEep read, so nothing was written. "
+                               "Run Mod Jibo again.")
     raw.unlink()
     say("Writing the tidied {} KiB…".format(len(changed) * bench.BLOCK >> 10))
     stream, local = bench._image_units(tidy)
