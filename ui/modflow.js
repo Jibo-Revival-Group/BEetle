@@ -87,10 +87,11 @@
     }
 
     // Mod Jibo: everything happens over USB (a personal backup, 5x1's system and the update server), then the owner
-    // finishes on Jibo himself. No Wi-Fi: his setup screens ask for it. No slow mode either: it can't put on the
-    // setup screens without a full backup, so it would be refused after hours of reading.
+    // finishes on Jibo himself. No Wi-Fi: his setup screens ask for it. If the fast USB program won't start, the owner
+    // may pick slow mode, which takes a full backup: it can only put on the setup screens from one made in the same run.
     async function runMod(io) {
-        const result = await io.usbRun('mod', { backup: 'personal' });
+        let result = await io.usbRun('mod', { backup: 'personal' });
+        if (!result.ok && result.slow_mode && await io.confirmSlow(result.error, 'mod')) result = await io.usbRun('mod', { backup: 'full', slow: true });
         if (!result.ok) return { step: 'failed', error: result.error };
         return { step: 'installed', result, next: nextSteps(result) };
     }

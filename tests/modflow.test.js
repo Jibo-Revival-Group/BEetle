@@ -83,10 +83,17 @@ test('Mod Jibo: one USB step with fixed answers, a personal backup and no Wi-Fi,
     assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
-test('Mod Jibo: a failure is passed on, without offering slow mode (no more questions)', async () => {
+test('Mod Jibo: no fast USB program offers slow mode, which runs with a full backup', async () => {
+    const io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }, { ok: true, ssid: '', mode: 'oobe' }]);
+    assert.strictEqual((await modflow.runMod(io)).step, 'installed');
+    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: 'personal' }], ['ask-slow'], ['usb', 'mod', { backup: 'full', slow: true }]]);
+});
+
+test('Mod Jibo: other failures, or saying no to slow mode, are passed on', async () => {
+    assert.deepStrictEqual(await modflow.runMod(fakeIo([{ ok: false, error: 'boom' }])), { step: 'failed', error: 'boom' });
     const io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }]);
+    io.confirmSlow = () => Promise.resolve(false);
     assert.deepStrictEqual(await modflow.runMod(io), { step: 'failed', error: 'no loader' });
-    assert.deepStrictEqual(io.log.map(entry => entry[0]), ['usb']);
 });
 
 test('a backup file size is shown next to the size of what it holds', () => {

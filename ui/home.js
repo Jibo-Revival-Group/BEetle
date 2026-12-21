@@ -58,6 +58,9 @@ const RESET = ' Press the RESET button under the hatch (the upper small button) 
 const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\nIt can use slow mode instead: the same step, done straight from RCM mode. " +
     'Slow mode is much slower (a full backup can take several hours), but changing settings stays quick. ' +
     "If Jibo's red light went off, put him back in RCM mode first.\n\nUse slow mode?";
+const SLOW_MOD = "Use slow mode?\n\nBEep couldn't start its fast USB program on Jibo. Slow mode is a different method that works more reliably, " +
+    'but it is much slower: Mod Jibo can take several hours, because it saves a full backup first. ' +
+    "If Jibo's red light went off, put him back in RCM mode before you click OK.";
 const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(id).textContent = '(' + modflow.backupEstimate(scope, beetle.platform) + ')'; });
 const MOD_BUSY = 'Putting 5x1 on Jibo… keep him plugged in.';
 const screens = $('screens'), home = $('home'), modScreen = $('modScreen'), modAsk = $('modAsk'), modGo = $('modGo'), modBack = $('modBack');
@@ -176,8 +179,8 @@ function usbFinished() {
 }
 const usbIo = {
     usbRun: (action, input) => beetle.usbRun(action, input),
-    confirmSlow: () => {
-        const yes = confirm(SLOW);
+    confirmSlow: (error, action) => {
+        const yes = confirm(action === 'mod' ? SLOW_MOD : SLOW);
         if (yes) say(busyText + ' In slow mode.');
         return Promise.resolve(yes);
     }
