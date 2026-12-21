@@ -900,16 +900,16 @@ def tidy_skills(jibo, directory, source=None):
     source = source or device
     say("Jibo's skills partition wasn't shut down cleanly, so BEep reads all of it ({} MiB) and tidies it up "
         "first, like Jibo does when he starts…".format(size >> 20))
-    with raw.open("wb") as out:
+    with raw.open("wb") as out, tidy.open("wb") as copy:  # both written here: no GNU cp on Windows/macOS
         out.truncate(size)
+        copy.truncate(size)
         for offset in range(0, size, step):
             chunk = source.read(offset, min(step, size - offset))
-            if chunk != bytes(len(chunk)):  # keep the copy sparse
-                out.seek(offset)
-                out.write(chunk)
+            if chunk != bytes(len(chunk)):  # keep the copies sparse
+                for f in (out, copy):
+                    f.seek(offset)
+                    f.write(chunk)
             say(progress_line("Read", offset + len(chunk), size))
-    # shortcut: GNU cp (Linux only); use a Python sparse copy when the Windows/macOS builds need this
-    subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(raw), str(tidy)], check=True)
     jibo_images._replay_journal_on_copy(tidy)
     changed = []
     with raw.open("rb") as a, tidy.open("rb") as b:
