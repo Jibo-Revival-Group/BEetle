@@ -18,8 +18,6 @@ contextBridge.exposeInMainWorld('beetle', {
     usbRun: (action, input) => ipcRenderer.invoke('usb-run', action, input),
     usbStop: () => ipcRenderer.invoke('usb-stop'),
     showBackup: () => ipcRenderer.invoke('show-backup'),
-    wifiSsid: () => ipcRenderer.invoke('wifi-ssid'),
-    wifiPassword: ssid => ipcRenderer.invoke('wifi-password', ssid),
     platform: process.platform,
     onUsbLine: fn => ipcRenderer.on('usb-line', (e, line) => fn(line))
 });

@@ -72,27 +72,21 @@ function fakeIo(results) {
     };
 }
 
-test('Mod Jibo: one USB step with the answers, then what the owner does next (no network part)', async () => {
-    const answers = { backup: true, ssid: 'Home', password: 'hunter22', open: false };
-    const io = fakeIo([{ ok: true, ssid: 'Home', mode: 'oobe', oobe: true, beam: true }]);
-    const outcome = await modflow.runMod(io, answers);
-    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: true, ssid: 'Home', password: 'hunter22', open: false }]]);
+test('Mod Jibo: one USB step with fixed answers, a personal backup and no Wi-Fi, then what the owner does next', async () => {
+    const io = fakeIo([{ ok: true, ssid: '', mode: 'oobe', oobe: true, beam: true }]);
+    const outcome = await modflow.runMod(io);
+    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: 'personal' }]]); // no ssid: his setup screens ask
     assert.strictEqual(outcome.step, 'installed');
-    assert.strictEqual(answers.password, ''); // not kept once the USB part is done
     assert.match(outcome.next[0], /Unplug the USB cable, then press the RESET button/);
     assert.match(outcome.next[1], /setup screens/);
     assert.doesNotMatch(outcome.next.join(' '), /software update|Settings|Convert/); // nothing over the network
     assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
-test('Mod Jibo: slow mode retry, and a failure is passed on', async () => {
-    let io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }, { ok: true, oobe: false }]);
-    assert.strictEqual((await modflow.runMod(io, { backup: false, ssid: 'Cafe', password: 'x', open: true })).step, 'installed');
-    assert.deepStrictEqual(io.log.map(entry => entry[0] + (entry[2] && entry[2].slow ? '-slow' : '')), ['usb', 'ask-slow', 'usb-slow']);
-    assert.strictEqual(io.log[0][2].password, ''); // open networks send no password
-
-    io = fakeIo([{ ok: false, error: 'Nothing on Jibo was changed' }]);
-    assert.deepStrictEqual(await modflow.runMod(io, { ssid: 'Home', password: 'pw' }), { step: 'failed', error: 'Nothing on Jibo was changed' });
+test('Mod Jibo: a failure is passed on, without offering slow mode (no more questions)', async () => {
+    const io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }]);
+    assert.deepStrictEqual(await modflow.runMod(io), { step: 'failed', error: 'no loader' });
+    assert.deepStrictEqual(io.log.map(entry => entry[0]), ['usb']);
 });
 
 test('a backup file size is shown next to the size of what it holds', () => {

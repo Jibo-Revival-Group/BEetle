@@ -80,40 +80,6 @@ test("when Jibo's fast USB program won't start, BEep asks, then runs the same st
     assert.match(els.toolStatus.textContent, /^✓ Jibo is now in int-developer/);
 });
 
-test("Mod Jibo's last screen tells the owner how to finish, in numbered steps", async () => {
-    for (const [oobe, expected] of [[true, /setup screens/]]) {
-        const els = {};
-        const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
-            querySelectorAll: () => [], createElement: () => element() };
-        els.toolForm = element(); els.toolForm.kind = { value: 'protected' };
-        els.toolForm.modBackup = { value: 'no' };
-        const runs = [];
-        const beetle = {
-            usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }),
-            usbRun: (action, input) => { runs.push([action, Object.assign({}, input)]); return Promise.resolve({ ok: true, oobe, ssid: 'Home', backup_folder: null }); },
-            wifiSsid: () => Promise.resolve(''),
-            onConvertLine() {}, onUsbLine() {}, onRobots() {}, robots: () => Promise.resolve([]), check() {}, forget() {}, openExternal() {}, showBackup() {}
-        };
-        const context = { document, beetle, location: { search: '' }, URLSearchParams, sessionStorage: { getItem() {}, setItem() {} },
-            setInterval() {}, JSON, Promise, console };
-        vm.createContext(context);
-        vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/modflow.js'), 'utf8'), context);
-        vm.runInContext(fs.readFileSync(path.join(__dirname, '../ui/home.js'), 'utf8'), context);
-        const tick = () => new Promise(resolve => setImmediate(resolve));
-        vm.runInContext('openTool', context)('mod');
-        assert.strictEqual(els.modNext.hidden, true);
-        els.ssid.value = 'Home'; els.password.value = els.password2.value = 'hunter22';
-        els.toolForm.listeners.submit[0]({ preventDefault() {} });
-        for (let i = 0; i < 8; i++) await tick();
-        assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['mod', { backup: false, ssid: 'Home', password: 'hunter22', open: false }]]);
-        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1. To finish:'); // no backup: no size
-        assert.strictEqual(els.modNext.hidden, false);
-        assert.match(els.modNext.textContent, /^1\. Unplug the USB cable, then press the RESET button/);
-        assert.match(els.modNext.textContent, expected);
-        assert.strictEqual(els.password.value, ''); // the form forgets the password once it's sent
-    }
-});
-
 test('a finished backup shows its file and how much smaller it is than Jibo\'s eMMC', async () => {
     const els = {};
     const document = { getElementById: id => (els[id] = els[id] || element()), querySelector: () => element(),
@@ -152,7 +118,7 @@ function page(usbRun) {
     els.toolForm = element(); els.toolForm.kind = { value: 'protected' };
     const runs = [];
     const beetle = {
-        platform: 'linux', usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }), wifiSsid: () => Promise.resolve(''),
+        platform: 'linux', usbStatus: () => Promise.resolve({ ok: true, robots: [{ state: 'rcm' }] }),
         usbRun: (action, input) => { runs.push([action, Object.assign({}, input)]); return Promise.resolve(usbRun(action, input)); },
         onConvertLine() {}, onUsbLine() {}, onRobots() {}, robots: () => Promise.resolve([]), check() {}, forget() {}, openExternal() {}, showBackup() {}
     };
@@ -165,7 +131,11 @@ function page(usbRun) {
         els.toolForm.listeners.submit[0]({ preventDefault() {} });
         for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));
     };
-    return { els, runs, open: name => vm.runInContext('openTool', context)(name), submit };
+    const click = async id => {
+        els[id].listeners.click[0]();
+        for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    return { els, runs, open: name => vm.runInContext('openTool', context)(name), submit, click };
 }
 
 test('Back up eMMC: a personal backup unless Full is chosen, each with its estimate', async () => {
@@ -182,19 +152,29 @@ test('Back up eMMC: a personal backup unless Full is chosen, each with its estim
     assert.match(html, /name="scope" value="full"> Full backup: everything, so Jibo can be put back exactly as he is/);
 });
 
-test('Mod Jibo: personal backup by default, full or none when chosen', async () => {
+test('Mod Jibo slides to its own screen, asks only whether to mod, and always makes a personal backup', async () => {
     const html = fs.readFileSync(path.join(__dirname, '../ui/home.html'), 'utf8');
-    assert.deepStrictEqual([...html.matchAll(/name="modBackup" value="(\w+)"( checked)?/g)].map(m => m[1] + (m[2] || '')),
-        ['personal checked', 'full', 'no']);
-    for (const [picked, sent] of [['personal', 'personal'], ['full', 'full'], ['no', false]]) {
-        const { els, runs, open, submit } = page(() => ({ ok: true, oobe: false, beam: true, backup_bytes: picked === 'no' ? null : 41e6 }));
-        open('mod');
-        assert.strictEqual(els.estModPersonal.textContent, '(about 21 minutes)');
-        assert.strictEqual(els.estModFull.textContent, '(about 15.7 GB, about 26 minutes)');
-        els.toolForm.modBackup = { value: picked };
-        els.ssid.value = 'Home'; els.password.value = els.password2.value = 'hunter22';
-        await submit();
-        assert.strictEqual(runs[0][1].backup, sent);
-        assert.strictEqual(els.toolStatus.textContent, '✓ Jibo is ready for 5x1.' + (sent ? ' His backup is saved (41 MB).' : '') + ' To finish:');
+    const screen = html.slice(html.indexOf('id="modScreen"'));
+    assert.match(screen, /Mod this Jibo\?/);
+    assert.match(screen, /up to 20 minutes, but it usually takes less/);
+    assert.doesNotMatch(screen, /<input|<select/); // no backup choice, no Wi-Fi fields
+    assert.doesNotMatch(html, /modBackup|data-for="[^"]*mod/);
+    for (const [result, status, back] of [
+        [{ ok: true, oobe: true, beam: true, backup_bytes: 41e6, backup_file: '/home/z/Jibo-Backups/Jibo/2026.j5b' }, '✓ Jibo is ready for 5x1. His backup is saved (41 MB). To finish:', 'Done'],
+        [{ ok: false, error: 'No Jibo on USB.' }, '⚠ No Jibo on USB.', 'Back']]) {
+        const { els, runs, click } = page(() => result);
+        await click('modOpen');
+        assert.strictEqual(els.screens.className, 'screens modding');
+        assert.deepStrictEqual([els.home.inert, els.modScreen.inert, els.modAsk.hidden, els.modBack.textContent], [true, false, false, 'Cancel']);
+        await click('modGo');
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['mod', { backup: 'personal' }]]);
+        assert.strictEqual(els.modStatus.textContent, status);
+        assert.strictEqual(els.modBack.textContent, back);
+        assert.strictEqual(els.modNext.hidden, !result.ok);
+        if (result.ok) assert.match(els.modNext.textContent, /^1\. Unplug the USB cable, then press the RESET button/);
+        assert.strictEqual(els.modShowBackup.hidden, !result.ok);
+        assert.strictEqual(els.modGo.hidden, result.ok); // after an error: try again
+        await click('modBack');
+        assert.deepStrictEqual([els.screens.className, els.home.inert, els.modScreen.inert], ['screens', false, true]);
     }
 });

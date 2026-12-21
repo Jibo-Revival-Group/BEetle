@@ -14,10 +14,11 @@ run as a separate program so the app itself never needs administrator rights.
   beep_dfu.py wifi            RCM -> DFU if needed, then save a Wi-Fi network like the toolkit's Configure Wi-Fi.
                               Reads {"ssid", "password", "open"} as JSON on stdin (never on the command line).
   beep_dfu.py mod             Mod Jibo: {"backup", "ssid", "password", "open"} on stdin. backup is "personal", "full"
-                              (or true) or false for none. Then
+                              (or true) or false for none; no ssid leaves his saved Wi-Fi as it is (BEep sends a
+                              personal backup and no network: his setup screens ask for Wi-Fi). Then
                               5x1's system and services (BEnch) and skills (BEam, replacing every skill folder) over
-                              USB, and in one var edit: mode oobe, Wi-Fi, and BEaker for updates. The owner then
-                              unplugs USB, presses RESET and follows 5x1's setup screens.
+                              USB, and in one var edit: mode oobe, Wi-Fi when given, and BEaker for updates. The owner
+                              then unplugs USB, presses RESET and follows 5x1's setup screens.
 
 Every USB step takes {"slow": true} on stdin for slow mode: no RAM loader, raw eMMC through ShofEL while Jibo
 stays in RCM (much slower reads; var edits write only the changed blocks). When the RAM loader won't start, the

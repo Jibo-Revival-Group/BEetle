@@ -7,6 +7,14 @@
     <link rel="stylesheet" href="look.css">
     <style>
         main { max-width: 620px; margin: 0 auto; padding: 36px 24px 28px; }
+        body { overflow-x: hidden; }
+        .screens { display: flex; transition: transform .35s ease; }
+        .screens.modding { transform: translateX(-100%); }
+        .screen { flex: 0 0 100%; min-width: 0; }
+        .screen[inert] { height: 100vh; overflow: hidden; } /* the page is as tall as the screen in view */
+        #modScreen p { font-size: 15px; line-height: 1.45; }
+        #modStatus { margin: 18px 2px 0; font-size: 15px; min-height: 1.2em; }
+        #modScreen .actions { margin-top: 18px; }
         .brand { text-align: center; }
         .brand svg { width: 92px; height: 92px; }
         h1 { margin: 6px 0 2px; font-size: 34px; }
@@ -47,13 +55,15 @@
         .ghost { background: rgba(255,255,255,.08); color: var(--text); border: 1px solid var(--edge); height: 42px; padding: 0 18px; border-radius: 999px; }
         .ghost:disabled { opacity: .5; cursor: default; }
         #toolStatus { margin: 14px 2px 0; font-size: 14px; min-height: 1.2em; }
-        #toolLog { height: 260px; overflow: auto; margin: 12px 0 0; padding: 12px 14px; border-radius: 14px; background: #061620; border: 1px solid var(--edge);
+        #toolLog, #modLog { height: 260px; overflow: auto; margin: 12px 0 0; padding: 12px 14px; border-radius: 14px; background: #061620; border: 1px solid var(--edge);
             color: #cdeefa; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: text; }
         footer { text-align: center; margin-top: 30px; font-size: 13px; }
         footer button { background: none; border: 0; color: var(--muted); }
     </style>
 </head>
 <body>
+<div id="screens" class="screens">
+<div id="home" class="screen">
 <main>
     <div class="brand">
         <svg viewBox="0 0 500 500" aria-hidden="true"><path class="logo" fill="#2CC7F2" d="M 321.71 316 A 133.48 136.03 0 1 0 179.78 316 C 163 339 155.5 371 155.5 396 C 155.5 422 165 435 185 435 H 317 C 337 435 345.5 422 345.5 396 C 345.5 371 337 339 321.71 316 Z M 349.4 190.97 A 99.93 96.86 0 1 0 149.54 190.97 A 99.93 96.86 0 1 0 349.4 190.97 Z"/><path fill="#2CC7F2" d="M 250 118 L 267 155 L 305 172.5 L 267 190 L 250 227 L 233 190 L 195 172.5 L 233 155 Z"/></svg>
@@ -74,7 +84,7 @@
 
     <h2>Tools</h2>
     <div class="tools">
-        <button class="green wide" data-tool="mod">Mod Jibo</button>
+        <button class="green wide" id="modOpen">Mod Jibo</button>
         <button class="green wide" data-tool="convert">Convert to 5x1</button>
         <button class="tool glass" data-tool="backup">Back up eMMC</button>
         <button class="tool glass" data-tool="int-developer">Enter int-developer</button>
@@ -92,20 +102,14 @@
                 <label><input type="radio" name="scope" value="personal" checked> Personal backup: his memories, photos, recordings, settings and calibration (smaller and faster) <small id="estPersonal"></small></label>
                 <label><input type="radio" name="scope" value="full"> Full backup: everything, so Jibo can be put back exactly as he is <small id="estFull"></small></label>
             </div>
-            <div data-for="mod" class="choice stack" role="radiogroup" aria-label="Back up first">
-                <label><input type="radio" name="modBackup" value="personal" checked> Personal backup first: his memories, photos, recordings, settings and calibration <small id="estModPersonal"></small></label>
-                <label><input type="radio" name="modBackup" value="full"> Full backup first: everything, so Jibo can be put back exactly as he is <small id="estModFull"></small></label>
-                <label><input type="radio" name="modBackup" value="no"> Don't back up</label>
-            </div>
-            <div data-for="wifi mod" class="field glass"><input id="ssid" placeholder="Wi-Fi network name (SSID)" autocomplete="off" spellcheck="false" aria-label="Wi-Fi network name"></div>
-            <div data-for="wifi mod" class="choice">
+            <div data-for="wifi" class="field glass"><input id="ssid" placeholder="Wi-Fi network name (SSID)" autocomplete="off" spellcheck="false" aria-label="Wi-Fi network name"></div>
+            <div data-for="wifi" class="choice">
                 <label><input type="radio" name="kind" value="protected" checked> Protected (WPA/WPA2)</label>
                 <label><input type="radio" name="kind" value="open"> Open network</label>
             </div>
-            <div data-for="wifi mod" data-password class="field glass"><input id="password" type="password" placeholder="Wi-Fi password" autocomplete="off" aria-label="Wi-Fi password"></div>
-            <div data-for="wifi mod" data-password class="field glass"><input id="password2" type="password" placeholder="Confirm Wi-Fi password" autocomplete="off" aria-label="Confirm Wi-Fi password"></div>
-            <button type="button" data-for="mod" data-password id="fillPassword" class="link">Use the password this computer saved for this network</button>
-            <details data-for="backup int-developer wifi mod" class="rcm">
+            <div data-for="wifi" data-password class="field glass"><input id="password" type="password" placeholder="Wi-Fi password" autocomplete="off" aria-label="Wi-Fi password"></div>
+            <div data-for="wifi" data-password class="field glass"><input id="password2" type="password" placeholder="Confirm Wi-Fi password" autocomplete="off" aria-label="Confirm Wi-Fi password"></div>
+            <details data-for="backup int-developer wifi" class="rcm">
                 <summary>How do I put Jibo in RCM mode?</summary>
                 <ol>
                     <li>Fully shut Jibo down.</li>
@@ -123,12 +127,43 @@
             </div>
         </form>
         <div id="toolStatus" class="muted" role="status"></div>
-        <p id="modNext" hidden></p>
         <pre id="toolLog" hidden></pre>
     </dialog>
 
     <footer><button id="site">Made by 5x1 · 5x1.com</button></footer>
 </main>
+</div>
+
+<div id="modScreen" class="screen" inert>
+<main>
+    <h1>Mod Jibo</h1>
+    <div id="modAsk">
+        <h2>Mod this Jibo?</h2>
+        <p class="muted">BEep puts 5x1 on Jibo over USB. First it saves a personal backup of his memories, photos, recordings, settings and calibration. Then it replaces his old system and skills with 5x1.</p>
+        <p class="muted">This can take up to 20 minutes, but it usually takes less. Keep Jibo plugged in and BEep open until it's done.</p>
+        <p class="muted">Jibo must be in RCM mode on USB. When he restarts, his setup screens ask for your Wi-Fi network.</p>
+        <details class="rcm">
+                <summary>How do I put Jibo in RCM mode?</summary>
+                <ol>
+                    <li>Fully shut Jibo down.</li>
+                    <li>Open the hatch on the back of his head to reach the round button panel.</li>
+                    <li>Connect the USB cable from your computer to Jibo's micro-USB port under the same hatch.</li>
+                    <li>Press and hold the RCM button (the lower of the two small buttons). Keep holding it while you turn Jibo back on with his power button, then let go of the RCM button.</li>
+                    <li>In RCM mode, the red light on his forehead stays on and you don't hear his startup chime. If he chimes or starts normally, shut him down and try again.</li>
+                </ol>
+        </details>
+    </div>
+    <div id="modStatus" class="muted" role="status"></div>
+    <p id="modNext" hidden></p>
+    <div class="actions">
+        <button type="button" id="modBack" class="ghost">Cancel</button>
+        <button type="button" id="modShowBackup" class="ghost" hidden>Show backup</button>
+        <button type="button" id="modGo" class="green">Mod</button>
+    </div>
+    <pre id="modLog" hidden></pre>
+</main>
+</div>
+</div>
 <script src="modflow.js"></script>
 <script src="home.js"></script>
 </body>

@@ -8,7 +8,6 @@ const { spawn } = require('child_process');
 const finder = require('./finder');
 const conversion = require('./conversion');
 const updater = require('./updater');
-const wifi = require('./wifi');
 
 // BEep's page scripts (5x1 look + bridge), copied from BEep's BEacon.swift by tools/sync-beep-scripts.js.
 const SCRIPTS = {
@@ -65,10 +64,6 @@ ipcMain.handle('rescan', () => { rescan(); return true; });
 ipcMain.handle('check', (e, host) => finder.probe(String(host).trim()).then(remember));
 ipcMain.handle('forget', (e, name) => { store.forget(name); changed(); });
 ipcMain.handle('open-external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
-// Mod Jibo: this computer's Wi-Fi name, and its saved password only when the user clicks for it (never logged or
-// kept here).
-ipcMain.handle('wifi-ssid', () => wifi.currentSsid());
-ipcMain.handle('wifi-password', (e, ssid) => wifi.savedPassword(String(ssid || '')));
 ipcMain.handle('convert', async (e, host) => {
     // Keep the computer awake: sleeping would drop the connection (PM itself keeps going on Jibo).
     const blocker = powerSaveBlocker.start('prevent-app-suspension');
@@ -129,7 +124,7 @@ ipcMain.handle('usb-run', async (e, action, input) => {
     try {
         input = input || {};
         const request = { slow: Boolean(input.slow) };
-        if (action === 'wifi' || action === 'mod') Object.assign(request, { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) });
+        if (action === 'wifi') Object.assign(request, { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) });
         if (action === 'mod') request.backup = input.backup === 'personal' ? 'personal' : Boolean(input.backup); // the helper reads any other true as full
         if (action === 'backup') request.skills = input.skills !== false;
         if (action === 'mod' || action === 'backup') request.version = app.getVersion(); // saved in the backup file

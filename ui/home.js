@@ -49,8 +49,8 @@ document.getElementById('add').addEventListener('submit', e => {
 document.getElementById('site').addEventListener('click', () => beetle.openExternal('https://5x1.com'));
 
 // Tools: each opens a pop-up with its fields, a terminal of its output and the result. Convert runs over SSH
-// (conversion.js); the USB ones are the DFU Mod Toolkit's own steps (dfu/beep_dfu.py). Mod Jibo installs 5x1's
-// system over USB (after an optional backup), then tells the owner how to finish on Jibo himself.
+// (conversion.js); the USB ones are the DFU Mod Toolkit's own steps (dfu/beep_dfu.py). Mod Jibo slides to its own
+// screen: one question, then a personal backup and 5x1 over USB, then how the owner finishes on Jibo himself.
 const $ = id => document.getElementById(id);
 const dialog = $('tool'), form = $('toolForm'), go = $('toolGo'), closeButton = $('toolClose'), showBackup = $('showBackup');
 const toolStatus = $('toolStatus'), modNext = $('modNext'), toolLog = $('toolLog'), usbState = $('usbState'), driver = $('usbDriver'), stopButton = $('toolStop');
@@ -59,12 +59,10 @@ const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\nIt can use sl
     'Slow mode is much slower (a full backup can take several hours), but changing settings stays quick. ' +
     "If Jibo's red light went off, put him back in RCM mode first.\n\nUse slow mode?";
 const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(id).textContent = '(' + modflow.backupEstimate(scope, beetle.platform) + ')'; });
+const MOD_BUSY = 'Putting 5x1 on Jibo… keep him plugged in.';
+const screens = $('screens'), home = $('home'), modScreen = $('modScreen'), modAsk = $('modAsk'), modGo = $('modGo'), modBack = $('modBack');
+const modStatus = $('modStatus'), modLog = $('modLog'), modShowBackup = $('modShowBackup');
 const TOOLS = {
-    mod: {
-        title: 'Mod Jibo', go: 'Mod Jibo', usb: true,
-        text: "Puts 5x1 on Jibo over USB: an optional backup first, then all of 5x1 (his old skills and system are replaced) and your Wi-Fi network. He then starts in 5x1's setup screens. His memories, photos and calibration stay. Jibo must be in RCM mode on USB.",
-        busy: 'Putting 5x1 on Jibo… keep him plugged in.'
-    },
     convert: {
         title: 'Convert to 5x1', go: 'Convert to 5x1',
         text: 'Installs 5x1 (BEam and BEnch) on a Jibo that has already been modded, over your network, then restarts him. Keep BEep open; it takes several minutes.',
@@ -94,9 +92,10 @@ const TOOLS = {
 let current = null, running = false, usbResultFor = null; // a finished USB step's message stays until Jibo's USB state changes
 let progress = null, busyText = '', timed = false; // timed: the top line shows time left
 
-function say(text, kind) { toolStatus.textContent = text; toolStatus.className = kind || 'muted'; }
+const onMod = () => current === 'mod';
+function say(text, kind) { const status = onMod() ? modStatus : toolStatus; status.textContent = text; status.className = kind || 'muted'; }
 function lock(on) {
-    running = on; go.disabled = closeButton.disabled = on;
+    running = on; go.disabled = closeButton.disabled = modGo.disabled = modBack.disabled = on;
     form.querySelectorAll('input, .link').forEach(input => { input.disabled = on; });
     if (!on) { stopButton.hidden = true; progress = null; }
 }
@@ -120,32 +119,34 @@ function openTool(name) {
     say(tool.usb ? usbState.textContent : '', tool.usb ? usbState.className.replace('usb-state', '').trim() : 'muted');
     if (name === 'convert' && !$('host').value) beetle.robots().then(robots => { if (robots.length === 1) $('host').value = robots[0].host; });
     if (name === 'backup') showEstimates({ personal: 'estPersonal', full: 'estFull' });
-    if (name === 'mod') {
-        showEstimates({ personal: 'estModPersonal', full: 'estModFull' });
-        if (!$('ssid').value) beetle.wifiSsid().then(ssid => { if (ssid && !$('ssid').value) $('ssid').value = ssid; });
-    }
     $('password').value = $('password2').value = '';
     dialog.showModal();
     (form.querySelector('[data-for]:not([hidden]) input:not([type=radio])') || go).focus(); // not the RCM help link
 }
 
 document.querySelectorAll('[data-tool]').forEach(button => button.addEventListener('click', () => openTool(button.dataset.tool)));
+
+// Mod Jibo's own screen slides in over the home screen; the one out of view is inert (no focus, no screen reader).
+function showMod(on) {
+    if (running) return;
+    current = on ? 'mod' : null;
+    screens.className = on ? 'screens modding' : 'screens';
+    home.inert = on; modScreen.inert = !on;
+    if (!on) return;
+    modAsk.hidden = modGo.hidden = false; modNext.hidden = modShowBackup.hidden = modLog.hidden = true;
+    modBack.textContent = 'Cancel'; modLog.textContent = '';
+    say(usbState.textContent, usbState.className.replace('usb-state', '').trim());
+    modGo.focus();
+}
+$('modOpen').addEventListener('click', () => showMod(true));
+modBack.addEventListener('click', () => showMod(false));
+modShowBackup.addEventListener('click', () => beetle.showBackup());
+modGo.addEventListener('click', () => { if (!running) mod(); });
 form.addEventListener('change', showPasswords);
 closeButton.addEventListener('click', () => dialog.close());
 dialog.addEventListener('cancel', e => { if (running) e.preventDefault(); }); // Esc can't close a running step
 showBackup.addEventListener('click', () => beetle.showBackup());
 stopButton.addEventListener('click', () => { stopButton.hidden = true; say('Stopping… his system is already saved.'); beetle.usbStop(); });
-// Only when the user asks: the password this computer saved for the network (the OS may ask first).
-$('fillPassword').addEventListener('click', () => {
-    const ssid = $('ssid').value;
-    if (!ssid) return say('Enter the Wi-Fi network name first.', 'red');
-    say('Asking this computer for the password of “' + ssid + '”…');
-    beetle.wifiPassword(ssid).then(password => {
-        if (!password) return say("BEep couldn't get a saved password for “" + ssid + '”. Type it in instead.', 'red');
-        $('password').value = $('password2').value = password;
-        say('Filled in the password this computer saved for “' + ssid + '”.', 'ok');
-    });
-});
 function line(text) {
     if (text === 'BEEP_STAGE skills') { if (running) stopButton.hidden = false; return; }
     if (text === 'BEEP_STAGE install') { if (progress) progress.total = 0; return; } // each step's own time left from here
@@ -156,15 +157,16 @@ function line(text) {
     }
     if (progress) progress.pause();
     if (timed) { say(busyText); timed = false; } // a step that doesn't count bytes: no stale time left
-    const end = toolLog.scrollTop + toolLog.clientHeight >= toolLog.scrollHeight - 4;
-    toolLog.textContent += text + '\n';
-    if (end) toolLog.scrollTop = toolLog.scrollHeight;
+    const log = onMod() ? modLog : toolLog, end = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.textContent += text + '\n';
+    if (end) log.scrollTop = log.scrollHeight;
 }
 beetle.onConvertLine(line);
 beetle.onUsbLine(line);
 
 function begin(text, bytes) {
-    lock(true); showBackup.hidden = true; modNext.hidden = true; toolLog.textContent = ''; toolLog.hidden = false;
+    const log = onMod() ? modLog : toolLog;
+    lock(true); showBackup.hidden = modShowBackup.hidden = modNext.hidden = true; log.textContent = ''; log.hidden = false;
     busyText = text; progress = new modflow.Progress(bytes); timed = false;
     say(text);
 }
@@ -195,13 +197,11 @@ form.addEventListener('submit', e => {
     const name = current, tool = TOOLS[name];
     if (name === 'convert' && !$('host').value.trim()) return say("Enter Jibo's IP address (it's on his screen, or in Settings › Wi-Fi).", 'red');
     let input = name === 'backup' ? { personal: choice('scope') !== 'full' } : {};
-    if (name === 'wifi' || name === 'mod') {
+    if (name === 'wifi') {
         input = wifiInput();
         if (!input) return;
-        if (name === 'mod') input.backup = choice('modBackup') === 'no' ? false : choice('modBackup') || 'personal';
     }
     $('password').value = $('password2').value = '';
-    if (name === 'mod') return mod(input);
     begin(tool.busy, name === 'backup' ? modflow.backupBytes(input.personal ? 'personal' : 'full') : 0);
     const work = name === 'convert' ? beetle.convert($('host').value.trim()) : modflow.withSlowMode(usbIo, name, input);
     input = null;
@@ -214,17 +214,21 @@ form.addEventListener('submit', e => {
     });
 });
 
-function mod(answers) {
-    begin(TOOLS.mod.busy, answers.backup ? modflow.backupBytes(answers.backup) : 0);
-    modflow.runMod(usbIo, answers).then(outcome => {
+function mod() {
+    modAsk.hidden = modGo.hidden = true;
+    begin(MOD_BUSY, modflow.backupBytes('personal'));
+    modflow.runMod(usbIo).then(outcome => {
         lock(false);
-        if (outcome.step === 'failed') say('⚠ ' + outcome.error, 'red');
+        const failed = outcome.step === 'failed';
+        modAsk.hidden = modGo.hidden = !failed; // after an error he can try again (back in RCM mode)
+        modBack.textContent = failed ? 'Back' : 'Done';
+        if (failed) say('⚠ ' + outcome.error, 'red');
         else {
             const saved = modflow.savedSize(outcome.result.backup_bytes, outcome.result.backup_full_bytes);
             say('✓ Jibo is ready for 5x1.' + (saved ? ' His backup is saved (' + saved + ').' : '') + ' To finish:', 'ok');
             modNext.textContent = outcome.next.map((step, i) => (i + 1) + '. ' + step).join('\n');
             modNext.hidden = false;
-            showBackup.hidden = !outcome.result.backup_file;
+            modShowBackup.hidden = !outcome.result.backup_file;
         }
         usbFinished();
     });
@@ -243,7 +247,7 @@ function convertDone(result) {
 // Jibo on USB: whether one is plugged in (and in which mode), every 3 s.
 function usbShow(text, kind) {
     usbState.textContent = text; usbState.className = 'usb-state ' + (kind || 'muted');
-    if (dialog.open && current && TOOLS[current].usb && !running && usbResultFor === null) say(text, kind);
+    if ((onMod() || (dialog.open && current && TOOLS[current].usb)) && !running && usbResultFor === null) say(text, kind);
 }
 function usbPoll() {
     if (running) return;

@@ -86,12 +86,11 @@
         ];
     }
 
-    // Mod Jibo: everything happens over USB (optional backup, 5x1's system, Wi-Fi and the update server), then the
-    // owner finishes on Jibo himself. answers: { backup: 'personal' | 'full' | false, ssid, password, open }.
-    async function runMod(io, answers) {
-        const input = { backup: answers.backup || false, ssid: answers.ssid, password: answers.open ? '' : answers.password, open: Boolean(answers.open) };
-        let result;
-        try { result = await withSlowMode(io, 'mod', input); } finally { input.password = answers.password = ''; }
+    // Mod Jibo: everything happens over USB (a personal backup, 5x1's system and the update server), then the owner
+    // finishes on Jibo himself. No Wi-Fi: his setup screens ask for it. No slow mode either: it can't put on the
+    // setup screens without a full backup, so it would be refused after hours of reading.
+    async function runMod(io) {
+        const result = await io.usbRun('mod', { backup: 'personal' });
         if (!result.ok) return { step: 'failed', error: result.error };
         return { step: 'installed', result, next: nextSteps(result) };
     }
