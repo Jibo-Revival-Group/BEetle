@@ -27,7 +27,8 @@ jobs:
       - name: Unit tests (finder, conversion against a stand-in SSH Jibo)
         run: npm test
       - name: USB helper steps against a fake toolkit
-        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+        # The tests import the real toolkit's jibo_j5b/jibo_bench from dfu/toolkit.
+        run: python3 build/dfu.py toolkit && python3 -m unittest discover -s tests -p "test_*.py" -v
       - name: App check (BEacon in BEep's look, tabs, conversion)
         run: xvfb-run -a sh ci/app-check.sh "$PWD/beam/@be/be/beacon/public"
 
