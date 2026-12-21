@@ -664,6 +664,30 @@ class FastJibo:
         self.state = self.api._prepare_current_and_baseline(self.dfu_util, self.port, self.tag, directory)
         return Path(self.state["before"])
 
+    def local_copy(self, name, directory):
+        """All of name over the fast read into a local image, as read(offset, length); None when the fast read can't
+        serve it. Looking through skills piece by piece is ~3.4k requests at ~0.2 s each (cand4's loader); one whole
+        read is ~6 min. shortcut: always read whole, revisit once a loader without that per-request cost ships."""
+        import jibo_bench
+        if not self.fast or name not in getattr(self.fast, "PARTITIONS", ()):
+            return None
+        size, path = self.sizes[name] // self.fast.BLOCK * self.fast.BLOCK, Path(directory) / (name + "-copy.img")
+        say("Reading all of Jibo's {} ({} MiB) first: quicker than looking through it piece by piece…".format(
+            name, size >> 20))
+        with path.open("wb") as out:
+            jibo_bench._sparse(out)
+            out.truncate(size)
+
+            def sink(kind, offset, value):
+                if kind == "data":  # zero chunks stay holes
+                    out.seek(offset)
+                    out.write(value)
+            try:
+                self.fast.read_partition(self.port, name, 0, size // self.fast.BLOCK, sink, progress=_progress(size, "Read"))
+            except self.fast.FastReadUnavailable:  # said before anything was sent
+                return None
+        return jibo_bench.FileSource(path)
+
     def system(self, slot):
         return self.device(slot)  # None without the mailbox: a whole slot isn't read just to pick the write order
 
@@ -869,14 +893,15 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     image = bench.build_image(services, directory / "services.img", directory / "build", size=jibo.sizes["services"])
     if beam:  # first: it can still refuse (a partition that wasn't shut down cleanly) before anything is written
         say("Adding 5x1's skills and setup screens…")
+        skills = reference("skills") or (not jibo.slow and jibo.local_copy("skills", directory)) or None
         try:
             bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                                  reference=reference("skills"), log=say)
+                                  reference=skills, log=say)
         except bench.BenchError as exc:
             if "shut down cleanly" not in str(exc) or jibo.slow:
                 raise
             bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                                  reference=tidy_skills(jibo, directory, reference("skills")), log=say)
+                                  reference=tidy_skills(jibo, directory, skills), log=say)
     try:
         for number, slot in enumerate(order, 1):
             say("Installing 5x1's system ({} of 2)…".format(number))

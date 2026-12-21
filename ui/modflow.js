@@ -5,9 +5,9 @@
     // Partition sizes in bytes: rootfsA + rootfsB + services + var (the toolkit's known sizes), and skills as a
     // real robot reports it (it can differ a little between robots); var and one root slot on their own.
     const SIZES = { system: 4718592000, skills: 10991139328, var: 524288000, rootfs: 1048576000 };
-    // Estimates, not measurements on this computer: the toolkit README's 500 MiB var read (52 s queued on Linux,
-    // 115 s with dfu-util) and ShofEL emmc_server's own read-speed note for slow mode.
-    const RATES = { linux: 10e6, other: 4.5e6, slow: 1.1e6 };
+    // Estimates, not measurements on this computer: the fast USB read/write, ~30 MB/s on a robot from Linux and
+    // Windows alike (cand4 loader), and ShofEL emmc_server's own read-speed note for slow mode.
+    const RATES = { linux: 30e6, other: 30e6, slow: 1.1e6 };
 
     function rate(platform, slow) { return slow ? RATES.slow : platform === 'linux' ? RATES.linux : RATES.other; }
 

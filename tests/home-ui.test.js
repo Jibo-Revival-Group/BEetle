@@ -141,8 +141,8 @@ function page(usbRun) {
 test('Back up eMMC: a personal backup unless Full is chosen, each with its estimate', async () => {
     const { els, runs, open, submit } = page(() => ({ ok: true, scope: 'personal', file: '/home/z/Jibo-Backups/Jibo/2026.j5b', bytes: 41e6, full_bytes: null }));
     open('backup');
-    assert.strictEqual(els.estFull.textContent, '(about 15.7 GB, about 26 minutes)');
-    assert.strictEqual(els.estPersonal.textContent, '(about 21 minutes)'); // today's USB program reads skills whole
+    assert.strictEqual(els.estFull.textContent, '(about 15.7 GB, about 9 minutes)');
+    assert.strictEqual(els.estPersonal.textContent, '(about 7 minutes)'); // today's USB program reads skills whole
     els.toolForm.scope = { value: 'personal' }; // the checked default in home.html
     await submit();
     assert.deepStrictEqual(JSON.parse(JSON.stringify(runs)), [['backup', { personal: true }]]);

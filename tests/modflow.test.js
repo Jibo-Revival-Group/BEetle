@@ -10,13 +10,13 @@ test('estimates come from the partition sizes and the transport speed, worded fo
     assert.strictEqual(modflow.duration(4 * 3600 + 7 * 60), 'about 4 hours 5 minutes');
     assert.strictEqual(modflow.duration(3 * 3600 + 58 * 60), 'about 4 hours');
     const all = modflow.SIZES.system + modflow.SIZES.skills;
-    assert.strictEqual(modflow.estimate(all, 'linux'), 'about 26 minutes');
-    assert.strictEqual(modflow.estimate(all, 'win32'), 'about 58 minutes');
+    assert.strictEqual(modflow.estimate(all, 'linux'), 'about 9 minutes');
+    assert.strictEqual(modflow.estimate(all, 'win32'), 'about 9 minutes');
     assert.strictEqual(modflow.estimate(all, 'darwin', true), 'about 4 hours');
-    assert.strictEqual(modflow.estimate(modflow.SIZES.system, 'linux'), 'about 8 minutes');
-    assert.strictEqual(modflow.backupEstimate('full', 'linux'), 'about 15.7 GB, about 26 minutes');
-    assert.strictEqual(modflow.backupEstimate('personal', 'linux'), 'about 21 minutes');
-    assert.strictEqual(modflow.backupEstimate('personal', 'win32'), 'about 47 minutes');
+    assert.strictEqual(modflow.estimate(modflow.SIZES.system, 'linux'), 'about 3 minutes');
+    assert.strictEqual(modflow.backupEstimate('full', 'linux'), 'about 15.7 GB, about 9 minutes');
+    assert.strictEqual(modflow.backupEstimate('personal', 'linux'), 'about 7 minutes');
+    assert.strictEqual(modflow.backupEstimate('personal', 'win32'), 'about 7 minutes');
 });
 
 test('time left and speed follow the measured speed across partitions, smoothed over about 10 s', () => {

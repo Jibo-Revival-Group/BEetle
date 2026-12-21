@@ -466,6 +466,7 @@ class FakeBench:
         bench.FileSource, bench.ReadHashes, bench.edit_var, bench.write_order, bench.build_image = (
             FileSource, ReadHashes, edit_var, write_order, build_image)
         bench.install_image = install_image
+        bench._sparse = lambda stream: None
         bench.replace_folders = lambda device, size, packages, work, reference, log: events.append(
             ("skills", device.name, size, sorted(packages), reference and describe(reference)))
         blocks = types.ModuleType("jibo_blocks")
@@ -661,6 +662,36 @@ class ModTests(unittest.TestCase):
         self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], None), events)  # metadata read live
         self.assertEqual(events[-1], ("write-var", "var", "backup-var.img", "backed-up-var|bench"))
         self.assertEqual(jibo_j5b.Reader(result["backup_file"]).metadata["scope"], "personal")
+
+    def test_with_no_copy_of_skills_the_fast_read_reads_all_of_it_first(self):
+        # ~3.4k small fast reads (~0.2 s each in the loader) for the metadata walk vs one ~6 min whole read
+        api, bench, reads, copies = FakeToolkit("rcm"), FakeBench(self), [], []
+        fast = types.ModuleType("jibo_fast_read")
+        fast.BLOCK, fast.PARTITIONS = 512, ("skills",)
+        fast.FastReadUnavailable = type("FastReadUnavailable", (Exception,), {})
+        fast.available = lambda listing: True
+
+        def read_partition(port, name, start, count, sink, progress=None):
+            reads.append((name, start, count))
+            if name != "skills":  # var's backup goes the regular way
+                raise fast.FastReadUnavailable("Fast read only serves: skills")
+            sink("data", 4096, b"s" * 512)
+            sink("zero", 4608, 512)
+            progress(count * 512)
+            return "sha"
+        fast.read_partition = read_partition
+        replace = sys.modules["jibo_bench"].replace_folders
+
+        def replace_folders(device, size, packages, work, reference, log):
+            copies.append((Path(work).parent / "skills-copy.img").read_bytes())
+            return replace(device, size, packages, work, reference, log)
+        with unittest.mock.patch.dict(sys.modules, {"jibo_fast_read": fast}), \
+                unittest.mock.patch.object(sys.modules["jibo_bench"], "replace_folders", replace_folders), \
+                unittest.mock.patch.object(beep_dfu, "copy_files", lambda *a: None):
+            self.run_mod(api, backup="personal")
+        self.assertEqual([r for r in reads if r[0] == "skills"], [("skills", 0, 9000 // 512)])
+        self.assertIn(("skills", "skills", 9000, ["@be/be", "jibo-tbd"], "file:skills-copy.img"), bench.events)
+        self.assertEqual(copies, [bytes(4096) + b"s" * 512 + bytes(9000 // 512 * 512 - 4608)])
 
     def test_stopping_during_the_skills_backup_changes_nothing_on_jibo(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self)
