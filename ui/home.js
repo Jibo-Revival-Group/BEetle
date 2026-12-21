@@ -148,6 +148,7 @@ $('fillPassword').addEventListener('click', () => {
 });
 function line(text) {
     if (text === 'BEEP_STAGE skills') { if (running) stopButton.hidden = false; return; }
+    if (text === 'BEEP_STAGE install') { if (progress) progress.total = 0; return; } // each step's own time left from here
     if (progress && progress.line(text, Date.now())) {
         const status = progress.status();
         if (status) { say(busyText + ' ' + status); timed = true; }

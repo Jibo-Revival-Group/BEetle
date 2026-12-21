@@ -493,6 +493,7 @@ def mod(api, request):
                 raise RuntimeError("Stopped during the backup of his memories, photos and skills. His system is saved "
                                    "in " + saved["file"] + ". Nothing on Jibo was changed. To finish, put Jibo back in "
                                    "RCM mode and run Mod Jibo again (you can skip the backup).")
+            print("BEEP_STAGE install", flush=True)  # BEep's time left stops counting down the backup's total
         if saved and not presence.intact():
             print("Jibo was unplugged or restarted since the backup, so BEep reads him again.", flush=True)
             saved = dict(saved, images={})
