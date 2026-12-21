@@ -63,11 +63,15 @@ def configure():
         os.environ["JIBO_LIBUSB"] = str(LIBUSB)
     if sys.platform == "win32":
         os.environ.setdefault("CYGWIN", "nodosfilewarning")  # the bundled Cygwin debugfs/e2fsck
+        for stream in (sys.stdout, sys.stderr):  # pipes default to the ANSI code page: BEep read "…" as U+FFFD
+            stream.reconfigure(encoding="utf-8")
     original = subprocess.Popen.__init__
 
     def init(self, *args, **kwargs):
         if sys.platform == "win32":  # keep dfu-util, ShofEL and debugfs from flashing console windows
             kwargs.setdefault("creationflags", 0x08000000)  # CREATE_NO_WINDOW
+            # Cygwin tools (e2fsck, debugfs) hang starting on BEep's stdin pipe while the stop listener reads it.
+            kwargs.setdefault("stdin", subprocess.DEVNULL)
         original(self, *args, **kwargs)
         RUNNING[0] = self
     subprocess.Popen.__init__ = init
