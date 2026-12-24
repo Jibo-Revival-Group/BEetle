@@ -960,7 +960,8 @@ class LoaderFailureTests(unittest.TestCase):
                 unittest.mock.patch.object(sys, "stdout", out):
             self.assertEqual(beep_dfu.main(["int-developer"]), 1)
         result = json.loads(out.getvalue().splitlines()[-1][len("BEEP_RESULT "):])
-        self.assertEqual(result, {"ok": False, "slow_mode": True, "error": "ShofEL did not confirm the loader launch."})
+        self.assertEqual(result, {"ok": False, "slow_mode": True,
+                                  "error": beep_dfu.BACK_PORT + "ShofEL did not confirm the loader launch."})
 
 
 if __name__ == "__main__":

@@ -55,10 +55,13 @@ const $ = id => document.getElementById(id);
 const dialog = $('tool'), form = $('toolForm'), go = $('toolGo'), closeButton = $('toolClose'), showBackup = $('showBackup');
 const toolStatus = $('toolStatus'), modNext = $('modNext'), toolLog = $('toolLog'), usbState = $('usbState'), driver = $('usbDriver'), stopButton = $('toolStop');
 const RESET = ' Press the RESET button under the hatch (the upper small button) to restart him.';
-const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\nIt can use slow mode instead: the same step, done straight from RCM mode. " +
+const BACK_PORT = 'On a desktop PC, first try a USB port on the back: choose Cancel, move the cable, put Jibo back in RCM mode and start again.\n\n';
+const SLOW = "BEep couldn't start its fast USB program on Jibo.\n\n" + BACK_PORT +
+    "BEep can also use slow mode: the same step, done straight from RCM mode. " +
     'Slow mode is much slower (a full backup can take several hours), but changing settings stays quick. ' +
     "If Jibo's red light went off, put him back in RCM mode first.\n\nUse slow mode?";
-const SLOW_MOD = "Use slow mode?\n\nBEep couldn't start its fast USB program on Jibo. Slow mode is a different method that works more reliably, " +
+const SLOW_MOD = "Use slow mode?\n\nBEep couldn't start its fast USB program on Jibo.\n\n" + BACK_PORT +
+    "Slow mode is a different method that works more reliably, " +
     'but it is much slower: Mod Jibo can take several hours, because it saves a full backup first. ' +
     "If Jibo's red light went off, put him back in RCM mode before you click OK.";
 const showEstimates = (ids) => Object.entries(ids).forEach(([scope, id]) => { $(id).textContent = '(' + modflow.backupEstimate(scope, beetle.platform) + ')'; });

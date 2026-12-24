@@ -53,6 +53,10 @@ _stage = {"stoppable": False, "lock": threading.Lock()}
 RUNNING = [None]  # the last program the toolkit started (dfu-util, ShofEL), so Stop can end a skills read
 
 
+BACK_PORT = ("BEep couldn't start its USB program on Jibo. On a desktop PC, plug him into a USB port on the back, put him "
+             "back in RCM mode and try again.\n\nDetails: ")
+
+
 class LoaderFailed(RuntimeError):
     """The RAM DFU loader didn't start; slow mode may still work."""
 
@@ -1169,7 +1173,7 @@ def main(argv):
             print(__doc__, file=sys.stderr)
             return 2
     except LoaderFailed as exc:
-        print("BEEP_RESULT " + json.dumps({"ok": False, "slow_mode": True, "error": explain(exc)}), flush=True)
+        print("BEEP_RESULT " + json.dumps({"ok": False, "slow_mode": True, "error": BACK_PORT + explain(exc)}), flush=True)
         return 1
     except Exception as exc:  # the toolkit's messages are written for people; pass them on
         print("BEEP_RESULT " + json.dumps({"ok": False, "error": explain(exc)}), flush=True)
