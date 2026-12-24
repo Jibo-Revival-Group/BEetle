@@ -91,6 +91,7 @@ def windows_tools(out):
 def tools():
     """Native tools for Linux or macOS, built from the toolkit's pinned sources."""
     WORK.mkdir(exist_ok=True)
+    os.environ["MACOSX_DEPLOYMENT_TARGET"] = "13.0"  # BEep.app's own minimum; the default is the build machine's macOS
     prefix = WORK / "prefix"
     env = dict(os.environ, PKG_CONFIG_PATH=str(prefix / "lib/pkgconfig"),
                CPPFLAGS="-I" + str(prefix / "include"), LDFLAGS="-L" + str(prefix / "lib"))

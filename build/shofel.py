@@ -61,8 +61,8 @@ def main():
         run("git", "clone", "--quiet", "--no-checkout", REPOSITORY, str(work))
         run("git", "checkout", "--quiet", "--detach", COMMIT, cwd=work)
         run("git", "apply", str(patch), cwd=work)
-        if args.windows:
-            run("git", "apply", str(ROOT / "build/patches/shofel2-windows.patch"), cwd=work)
+        if args.windows or sys.platform == "darwin":  # the libusb hosts
+            run("git", "apply", str(ROOT / "build/patches/shofel2-libusb.patch"), cwd=work)
 
         # Pin the stage protocol to this loader (same edit as the toolkit's build_file_level_entry.py).
         header = work / "include/dfu_stage2_protocol.h"

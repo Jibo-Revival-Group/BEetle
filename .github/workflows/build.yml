@@ -137,6 +137,7 @@ jobs:
             macOS) cd "$RUNNER_TEMP" && ditto -x -k "$GITHUB_WORKSPACE"/dist/*.zip . && \
                    BEep.app/Contents/Resources/dfu-arm64/beep-dfu self-check && \
                    file BEep.app/Contents/Resources/dfu-x64/beep-dfu | grep -q x86_64 && \
+                   otool -l BEep.app/Contents/Resources/dfu-*/_internal/{tools/{dfu-util,shofel2_t124,debugfs,e2fsck,mke2fs},lib/*.dylib} | awk '$1 == "minos" { n++; if ($2 > 13) bad = 1 } END { exit bad || !n }' && \
                    codesign --verify --deep --strict BEep.app && \
                    plutil -p BEep.app/Contents/Info.plist | grep -q NSLocalNetworkUsageDescription ;;
           esac

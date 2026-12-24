@@ -21,7 +21,7 @@ BEep for Windows, Mac and Linux (called BEetle until 2.1; this repository keeps 
 Get the file for your computer from the [latest release](https://github.com/Jibo-Revival-Group/BEetle/releases/latest):
 
 - **Windows:** `BEep-…-win-x64.exe` installs BEep; `BEep-…-windows-portable.exe` runs without installing. Windows may say it "protected your PC" because BEep isn't signed: click **More info**, then **Run anyway**.
-- **Mac:** `BEep-…-mac-universal.zip` (Apple silicon and Intel). Unzip it and move BEep to Applications. The first time, right-click BEep and choose **Open**, then **Open** again, because it isn't notarized by Apple.
+- **Mac:** `BEep-…-mac-universal.zip` (Apple silicon and Intel). Unzip it and move BEep to Applications. It isn't notarized by Apple, so the first time, open it, then go to **System Settings › Privacy & Security** and choose **Open Anyway**. (Before macOS 15 you can also right-click BEep and choose **Open**.)
 - **Linux:** `BEep-…-linux-x86_64.AppImage`. Make it executable (`chmod +x`) and run it.
 
 BEep checks for a newer release when it opens (and every few hours) and offers to update itself: it downloads the same kind of file you have (portable .exe, installer, Mac app or AppImage), swaps it in and reopens. It never interrupts a running tool.

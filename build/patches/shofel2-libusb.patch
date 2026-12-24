@@ -1,5 +1,5 @@
 diff --git a/exploit/mini_libusb.c b/exploit/mini_libusb.c
-index 41fcfca..a201476 100644
+index 41fcfca..86db815 100644
 --- a/exploit/mini_libusb.c
 +++ b/exploit/mini_libusb.c
 @@ -265,6 +265,7 @@ int usb_receive_bulk_accumulate( int usb, uint32_t ep, uint32_t len, void *data
@@ -17,9 +17,9 @@ index 41fcfca..a201476 100644
 -    return libusb_init( &usb_context ) == 0 ? 0 : -1;
 +    if ( libusb_init( &usb_context ) != 0 )
 +        return -1;
-+#ifdef _WIN32
 +    /* BEep reads this through a file and may have to kill it: unbuffered, or the reason is lost. */
 +    setvbuf( stdout, NULL, _IONBF, 0 );
++#ifdef _WIN32
 +    /* BEetle installs the signed UsbDk driver once, so no per-device driver is needed. */
 +    libusb_set_option( usb_context, LIBUSB_OPTION_USE_USBDK );
 +#endif
