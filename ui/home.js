@@ -92,11 +92,14 @@ const TOOLS = {
         done: result => 'Saved Wi-Fi network “' + result.ssid + '”' + (result.startup_fixed ? " and fixed Jibo's Wi-Fi startup." : '.') + RESET
     }
 };
-let current = null, running = false, usbResultFor = null; // a finished USB step's message stays until Jibo's USB state changes
+let current = null, running = false, held = false; // held: a step's own message, which the USB poll must not overwrite
+let driverError = '';
 let progress = null, busyText = '', timed = false; // timed: the top line shows time left
 
 const onMod = () => current === 'mod';
-function say(text, kind) { const status = onMod() ? modStatus : toolStatus; status.textContent = text; status.className = kind || 'muted'; }
+function paint(text, kind) { const status = onMod() ? modStatus : toolStatus; status.textContent = text; status.className = kind || 'muted'; }
+function say(text, kind) { held = true; paint(text, kind); }
+function showUsbState() { held = false; paint(usbState.textContent, usbState.className.replace('usb-state', '').trim()); }
 function lock(on) {
     running = on; go.disabled = closeButton.disabled = modGo.disabled = modBack.disabled = on;
     form.querySelectorAll('input, .link').forEach(input => { input.disabled = on; });
@@ -119,7 +122,7 @@ function openTool(name) {
     showTool(name);
     toolLog.textContent = ''; toolLog.hidden = true; showBackup.hidden = true; modNext.hidden = true;
     const tool = TOOLS[name];
-    say(tool.usb ? usbState.textContent : '', tool.usb ? usbState.className.replace('usb-state', '').trim() : 'muted');
+    if (tool.usb) showUsbState(); else say('');
     if (name === 'convert' && !$('host').value) beetle.robots().then(robots => { if (robots.length === 1) $('host').value = robots[0].host; });
     if (name === 'backup') showEstimates({ personal: 'estPersonal', full: 'estFull' });
     $('password').value = $('password2').value = '';
@@ -138,7 +141,7 @@ function showMod(on) {
     if (!on) return;
     modAsk.hidden = modGo.hidden = false; modNext.hidden = modShowBackup.hidden = modLog.hidden = true;
     modBack.textContent = 'Cancel'; modLog.textContent = '';
-    say(usbState.textContent, usbState.className.replace('usb-state', '').trim());
+    showUsbState();
     modGo.focus();
 }
 $('modOpen').addEventListener('click', () => showMod(true));
@@ -172,10 +175,6 @@ function begin(text, bytes) {
     lock(true); showBackup.hidden = modShowBackup.hidden = modNext.hidden = true; log.textContent = ''; log.hidden = false;
     busyText = text; progress = new modflow.Progress(bytes); timed = false;
     say(text);
-}
-function usbFinished() {
-    // Keep the result (an error too) until Jibo's USB state changes; polling straight away overwrote it.
-    beetle.usbStatus().then(status => { usbResultFor = JSON.stringify(status.robots || []); usbPoll(); });
 }
 const usbIo = {
     usbRun: (action, input) => beetle.usbRun(action, input),
@@ -213,7 +212,7 @@ form.addEventListener('submit', e => {
         if (name === 'convert') { convertDone(result); usbPoll(); return; }
         if (!result.ok) say('⚠ ' + result.error, 'red');
         else { say('✓ ' + tool.done(result), 'ok'); showBackup.hidden = !result.file; }
-        usbFinished();
+        usbPoll();
     });
 });
 
@@ -233,7 +232,7 @@ function mod() {
             modNext.hidden = false;
             modShowBackup.hidden = !outcome.result.backup_file;
         }
-        usbFinished();
+        usbPoll();
     });
 }
 
@@ -250,18 +249,16 @@ function convertDone(result) {
 // Jibo on USB: whether one is plugged in (and in which mode), every 3 s.
 function usbShow(text, kind) {
     usbState.textContent = text; usbState.className = 'usb-state ' + (kind || 'muted');
-    if ((onMod() || (dialog.open && current && TOOLS[current].usb)) && !running && usbResultFor === null) say(text, kind);
+    if ((onMod() || (dialog.open && current && TOOLS[current].usb)) && !running && !held) paint(text, kind);
 }
 function usbPoll() {
     if (running) return;
     beetle.usbStatus().then(status => {
         if (running || status.busy) return;
         driver.hidden = !status.usb_helper_needed;
-        const robots = status.robots || [], key = JSON.stringify(robots);
-        if (usbResultFor === key) return;
-        usbResultFor = null;
+        const robots = status.robots || [];
         if (!status.ok) usbShow(status.error, 'red');
-        else if (status.usb_helper_needed) usbShow('Windows needs a one-time USB driver (UsbDk) before BEep can reach Jibo over USB.');
+        else if (status.usb_helper_needed) usbShow(driverError || 'Windows needs a one-time USB driver (UsbDk) before BEep can reach Jibo over USB.', driverError && 'red');
         else if (robots.length > 1) usbShow('More than one Jibo is plugged in. Unplug all but one.', 'red');
         else if (robots.length === 1) usbShow('Jibo found on USB (' + (robots[0].state === 'dfu' ? 'DFU' : 'RCM') + ' mode).', 'ok');
         else usbShow('No Jibo on USB. For the USB tools, put him in RCM mode with the USB cable plugged in.');
@@ -269,7 +266,7 @@ function usbPoll() {
 }
 driver.addEventListener('click', () => {
     driver.disabled = true; usbShow('Installing the USB driver… choose Yes when Windows asks.');
-    beetle.usbRun('usb-helper').then(result => { driver.disabled = false; if (!result.ok) usbShow(result.error, 'red'); usbPoll(); });
+    beetle.usbRun('usb-helper').then(result => { driver.disabled = false; driverError = result.ok ? '' : result.error; usbPoll(); });
 });
 if (!params.get('check')) { usbPoll(); setInterval(usbPoll, 3000); }
 

@@ -1,5 +1,5 @@
 'use strict';
-// home.js in a tiny fake DOM: a failed USB step's error must stay on screen while Jibo's USB state is unchanged.
+// home.js in a tiny fake DOM: a failed USB step's error must stay on screen until the owner does something.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -44,9 +44,12 @@ test('a failed USB step keeps its error instead of the USB poll overwriting it',
     intervals.forEach(fn => fn()); // the 3-second poll, Jibo still plugged in
     for (let i = 0; i < 5; i++) await tick();
     assert.strictEqual(els.toolStatus.textContent, '⚠ Backup failed: boom');
-    robots = []; // unplugged: now the status may change
+    robots = []; // a failed loader start often drops Jibo off USB
     intervals.forEach(fn => fn());
     for (let i = 0; i < 5; i++) await tick();
+    assert.strictEqual(els.toolStatus.textContent, '⚠ Backup failed: boom');
+    assert.match(els.usbState.textContent, /No Jibo on USB/);
+    context.openTool('backup');
     assert.match(els.toolStatus.textContent, /No Jibo on USB/);
 });
 
