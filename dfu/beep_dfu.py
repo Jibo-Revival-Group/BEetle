@@ -22,7 +22,8 @@ run as a separate program so the app itself never needs administrator rights.
 
 Every USB step takes {"slow": true} on stdin for slow mode: no RAM loader, raw eMMC through ShofEL while Jibo
 stays in RCM (much slower reads; var edits write only the changed blocks). When the RAM loader won't start, the
-result has "slow_mode": true so BEep can offer it.
+result has "slow_mode": true so BEep can offer it. With under 8 GB free on this computer, mod stops before it starts
+with "low_space": true; {"low_space": true} on stdin runs it anyway.
   beep_dfu.py usb-helper      Windows: install the UsbDk driver (Windows asks for permission).
   beep_dfu.py self-check      CI: every bundled tool runs and the toolkit loads.
 
@@ -55,6 +56,10 @@ RUNNING = [None]  # the last program the toolkit started (dfu-util, ShofEL), so 
 
 BACK_PORT = ("BEep couldn't start its USB program on Jibo. On a desktop PC, plug him into a USB port on the back, put him "
              "back in RCM mode and try again.\n\nDetails: ")
+
+
+class LowSpace(RuntimeError):
+    """This computer may not have room for Mod Jibo's working copies."""
 
 
 class LoaderFailed(RuntimeError):
@@ -844,7 +849,38 @@ class SlowJibo:
         return jibo_blocks.write_changed_blocks(self.device("var").device, before, edited, directory, log=say)
 
 
+MOD_SPACE = 8 * 10 ** 9
+
+
+def drop_working_copies(directory):
+    """Delete a Mod Jibo folder, unless it holds the originals of blocks that may already have been changed on Jibo."""
+    if not (directory / "skills" / "rollback-blocks.json").exists():
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def make_room(api, anyway=False):
+    """Before Mod Jibo: clear what tries that never got to delete theirs left behind, then check the free space."""
+    for directory in api.BACKUP_ROOT.glob("mod-jibo-*"):
+        newest = max(p.lstat().st_mtime for p in [directory, *directory.rglob("*")])
+        if time.time() - newest > 3600:  # newer could be a second BEep at work on another Jibo
+            drop_working_copies(directory)
+    free = shutil.disk_usage(api.BACKUP_ROOT.parent).free
+    if free < MOD_SPACE and not anyway:
+        raise LowSpace("This computer has {:.1f} GB free, and Mod Jibo may need 8 GB or more. Nothing on Jibo was "
+                       "changed. Free up some space, then try again.".format(free / 1e9))
+
+
 def install_5x1(api, jibo, wifi, saved, system, services):
+    """_install_5x1 in its own working folder, which goes again if it stops before anything was written to Jibo."""
+    directory = Path(api._new_operation_dir(None, "mod-jibo"))
+    try:
+        return _install_5x1(api, jibo, wifi, saved, system, services, directory)
+    except BaseException:
+        drop_working_copies(directory)
+        raise
+
+
+def _install_5x1(api, jibo, wifi, saved, system, services, directory):
     """After the backup: one var edit (mode, Wi-Fi, BEaker), BEam (every robot, when it can be written as changed blocks), BEnch's system
     and services built locally, then the writes: BEam, the system into both root slots (the one he probably boots
     last), services, var last. Nothing is written until every download, image and check is done. Backup images
@@ -857,7 +893,6 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     if not jibo.sizes.get("rootfsA") or jibo.sizes.get("rootfsA") != jibo.sizes.get("rootfsB") or \
             not jibo.sizes.get("services") or not jibo.sizes.get("var"):
         raise RuntimeError(LAYOUT)
-    directory = Path(api._new_operation_dir(None, "mod-jibo"))
     copies_before = set(api.BACKUP_ROOT.glob("var-backup-*")) if api.BACKUP_ROOT.is_dir() else set()
     images, checked = (saved or {}).get("images") or {}, {}
 
@@ -1163,6 +1198,8 @@ def main(argv):
             api.calibration_service.CALIBRATION_SHARING_AVAILABLE = False  # BEep never shares robot data
             request = {} if command == "self-check" else json.loads(sys.stdin.readline() or "{}")
             listen_for_stop(sys.stdin)
+            if command == "mod":
+                make_room(api, request.get("low_space"))
             if request.get("slow"):
                 result = slow(api, command, request)
             else:
@@ -1172,6 +1209,9 @@ def main(argv):
         else:
             print(__doc__, file=sys.stderr)
             return 2
+    except LowSpace as exc:
+        print("BEEP_RESULT " + json.dumps({"ok": False, "low_space": True, "error": str(exc)}), flush=True)
+        return 1
     except LoaderFailed as exc:
         print("BEEP_RESULT " + json.dumps({"ok": False, "slow_mode": True, "error": BACK_PORT + explain(exc)}), flush=True)
         return 1

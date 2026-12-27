@@ -89,6 +89,18 @@ test('Mod Jibo: no fast USB program offers slow mode, which runs with a full bac
     assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: 'personal' }], ['ask-slow'], ['usb', 'mod', { backup: 'full', slow: true }]]);
 });
 
+test('Mod Jibo: low space asks first, and yes also holds for slow mode', async () => {
+    const io = fakeIo([{ ok: false, low_space: true, error: '5 GB free' }, { ok: false, slow_mode: true, error: 'no loader' }, { ok: true }]);
+    io.confirmSpace = error => { io.log.push(['ask-space', error]); return Promise.resolve(true); };
+    assert.strictEqual((await modflow.runMod(io)).step, 'installed');
+    assert.deepStrictEqual(io.log, [['usb', 'mod', { backup: 'personal' }], ['ask-space', '5 GB free'],
+        ['usb', 'mod', { backup: 'personal', low_space: true }], ['ask-slow'], ['usb', 'mod', { backup: 'full', slow: true, low_space: true }]]);
+    const no = fakeIo([{ ok: false, low_space: true, error: '5 GB free' }]);
+    no.confirmSpace = () => Promise.resolve(false);
+    assert.deepStrictEqual(await modflow.runMod(no), { step: 'failed', error: '5 GB free' });
+    assert.strictEqual(no.log.length, 1);
+});
+
 test('Mod Jibo: other failures, or saying no to slow mode, are passed on', async () => {
     assert.deepStrictEqual(await modflow.runMod(fakeIo([{ ok: false, error: 'boom' }])), { step: 'failed', error: 'boom' });
     const io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }]);

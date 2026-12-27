@@ -90,8 +90,12 @@
     // finishes on Jibo himself. No Wi-Fi: his setup screens ask for it. If the fast USB program won't start, the owner
     // may pick slow mode, which takes a full backup: it can only put on the setup screens from one made in the same run.
     async function runMod(io) {
-        let result = await io.usbRun('mod', { backup: 'personal' });
-        if (!result.ok && result.slow_mode && await io.confirmSlow(result.error, 'mod')) result = await io.usbRun('mod', { backup: 'full', slow: true });
+        let result = await io.usbRun('mod', { backup: 'personal' }), space = {};
+        if (!result.ok && result.low_space && await io.confirmSpace(result.error)) {
+            space = { low_space: true };
+            result = await io.usbRun('mod', Object.assign({ backup: 'personal' }, space));
+        }
+        if (!result.ok && result.slow_mode && await io.confirmSlow(result.error, 'mod')) result = await io.usbRun('mod', Object.assign({ backup: 'full', slow: true }, space));
         if (!result.ok) return { step: 'failed', error: result.error };
         return { step: 'installed', result, next: nextSteps(result) };
     }

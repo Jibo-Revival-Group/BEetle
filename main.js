@@ -125,7 +125,10 @@ ipcMain.handle('usb-run', async (e, action, input) => {
         input = input || {};
         const request = { slow: Boolean(input.slow) };
         if (action === 'wifi') Object.assign(request, { ssid: String(input.ssid || ''), password: String(input.password || ''), open: Boolean(input.open) });
-        if (action === 'mod') request.backup = input.backup === 'personal' ? 'personal' : Boolean(input.backup); // the helper reads any other true as full
+        if (action === 'mod') {
+            request.backup = input.backup === 'personal' ? 'personal' : Boolean(input.backup); // the helper reads any other true as full
+            request.low_space = Boolean(input.low_space);
+        }
         if (action === 'backup') request.skills = input.skills !== false;
         if (action === 'mod' || action === 'backup') request.version = app.getVersion(); // saved in the backup file
         const result = await usb(action, line => send('usb-line', line), request);

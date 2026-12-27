@@ -181,6 +181,7 @@ function begin(text, bytes) {
 }
 const usbIo = {
     usbRun: (action, input) => beetle.usbRun(action, input),
+    confirmSpace: error => Promise.resolve(confirm('You might not have enough space.\n\n' + error + '\n\nContinue anyway?')),
     confirmSlow: (error, action) => {
         const yes = confirm(action === 'mod' ? SLOW_MOD : SLOW);
         if (yes) say(busyText + ' In slow mode.');

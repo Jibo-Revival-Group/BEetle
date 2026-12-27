@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -467,8 +468,12 @@ class FakeBench:
             FileSource, ReadHashes, edit_var, write_order, build_image)
         bench.install_image = install_image
         bench._sparse = lambda stream: None
-        bench.replace_folders = lambda device, size, packages, work, reference, log: events.append(
-            ("skills", device.name, size, sorted(packages), reference and describe(reference)))
+
+        def replace_folders(device, size, packages, work, reference, log):
+            events.append(("skills", device.name, size, sorted(packages), reference and describe(reference)))
+            Path(work).mkdir(exist_ok=True)
+            (Path(work) / "rollback-blocks.json").write_text("{}")  # like the toolkit, just before its first write
+        bench.replace_folders = replace_folders
         blocks = types.ModuleType("jibo_blocks")
         blocks.write_changed_blocks = lambda device, before, edited, directory, log: events.append(
             ("write-var", getattr(device, "name", None) or device.base_sector, Path(before).name,
@@ -560,7 +565,31 @@ class ModTests(unittest.TestCase):
                     self.run_mod(api)
                 written = [e[1] for e in bench.events if e[0] in ("install", "write-var")]
                 self.assertEqual(written, [] if failing == "rootfsB" else ["rootfsB"])  # the booting slot was untouched
-                self.assertTrue(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # kept for the rerun's support logs
+                self.assertTrue(list(api.BACKUP_ROOT.glob("mod-jibo-*")))  # holds the changed blocks' originals
+
+    def test_a_stop_before_anything_is_written_leaves_no_working_copies(self):
+        api, bench = FakeToolkit("dfu"), FakeBench(self)
+        with unittest.mock.patch.object(sys.modules["jibo_bench"], "replace_folders", side_effect=OSError(28, "No space")):
+            with self.assertRaises(OSError):
+                self.run_mod(api)
+        self.assertFalse(list(api.BACKUP_ROOT.glob("mod-jibo-*")))
+
+    def test_make_room_clears_old_leftovers_only_and_asks_below_8_gb(self):
+        api = FakeToolkit("dfu")
+        for name in ("mod-jibo-old", "mod-jibo-written", "mod-jibo-new", "Jibo"):
+            (api.BACKUP_ROOT / name / "skills").mkdir(parents=True)
+        (api.BACKUP_ROOT / "mod-jibo-written/skills/rollback-blocks.json").write_text("{}")
+        for path in api.BACKUP_ROOT.rglob("*"):
+            if "mod-jibo-new" not in str(path):
+                os.utime(path, (1, 1))
+        with unittest.mock.patch.object(beep_dfu.shutil, "disk_usage") as usage:
+            usage.return_value.free = 8 * 10 ** 9
+            beep_dfu.make_room(api)
+            usage.return_value.free -= 1
+            beep_dfu.make_room(api, True)
+            with self.assertRaises(beep_dfu.LowSpace):
+                beep_dfu.make_room(api)
+        self.assertEqual({p.name for p in api.BACKUP_ROOT.iterdir()}, {"mod-jibo-written", "mod-jibo-new", "Jibo"})
 
     def test_never_set_up_robot_stays_in_setup_and_gets_beam_on_the_skills_partition_first(self):
         api, bench = FakeToolkit("dfu"), FakeBench(self, mode="oobe")
