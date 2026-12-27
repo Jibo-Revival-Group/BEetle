@@ -971,6 +971,8 @@ def tidy_skills(jibo, directory, source=None):
     say("Jibo's skills partition wasn't shut down cleanly, so BEep reads all of it ({} MiB) and tidies it up "
         "first, like Jibo does when he starts…".format(size >> 20))
     with raw.open("wb") as out, tidy.open("wb") as copy:  # both written here: no GNU cp on Windows/macOS
+        bench._sparse(out)
+        bench._sparse(copy)  # otherwise Windows gives each of them the partition's full ~11 GB
         out.truncate(size)
         copy.truncate(size)
         for offset in range(0, size, step):
