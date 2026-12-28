@@ -464,6 +464,7 @@ class FakeBench:
             return {"status": "verified"}
 
         bench.BenchError = type("BenchError", (Exception,), {})
+        bench.Damaged = type("Damaged", (bench.BenchError,), {})
         bench.FileSource, bench.ReadHashes, bench.edit_var, bench.write_order, bench.build_image = (
             FileSource, ReadHashes, edit_var, write_order, build_image)
         bench.install_image = install_image

@@ -46,7 +46,8 @@ class TidySkillsTests(unittest.TestCase):
 
             with self.assertRaisesRegex(jibo_bench.BenchError, "shut down cleanly"):
                 jibo_bench.Ext4(Device().read, len(disk)).editable()
-            tidy = beep_dfu.tidy_skills(Jibo(), work)
+            tidy, shared = beep_dfu.tidy(Jibo(), "skills", work)
+            self.assertEqual(shared, [])
             self.assertTrue(Device.writes)
             self.assertEqual(bytes(disk[:-2560]), tidy.read_bytes())
             jibo_bench.Ext4(Device().read, len(disk)).editable()  # clean now

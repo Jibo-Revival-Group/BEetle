@@ -177,7 +177,11 @@ class Presence:
 
 
 def int_developer(api, request=None):
-    return edit_var(api, robot(api))
+    port = robot(api)
+    jibo = FastJibo(api, port)
+    if not jibo.blocks:  # an older loader only writes all of var
+        return edit_var(api, port)
+    return var_edit(api, jibo, _int_developer_change(api))
 
 
 def edit_var(api, port):
@@ -202,13 +206,36 @@ def edit_var(api, port):
                                       yes, operation, state["baseline"], state["before_sha256"],
                                       state["baseline_sha256"])
     except (api.DfuError, images.ImageError) as exc:
-        api._raise_live_operation_error(directory, operation, state, exc)
+        with settings_write():
+            api._raise_live_operation_error(directory, operation, state, exc)
     if result.get("status") not in ("verified", "unchanged"):
         raise RuntimeError("Jibo was not changed: " + str(result.get("status")))
     # Verified: drop what the write left behind, including the var copy made just for it.
     for folder in [directory] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
         shutil.rmtree(folder, ignore_errors=True)
     return {"status": result["status"], "previous_mode": previous, "mode": MODE, "wifi_screen": True}
+
+
+@contextmanager
+def settings_write():
+    """The toolkit's error for a var write that had started, with what that means for Jibo."""
+    try:
+        yield
+    except Exception as exc:
+        if "operation files are preserved in" not in str(exc):  # its words once a write has started
+            raise
+        raise RuntimeError(SETTINGS_PARTWAY + str(exc)) from exc
+
+
+@contextmanager
+def readable_settings(api):
+    """Say plainly what it means when var can't be edited because an earlier write of it stopped partway."""
+    try:
+        yield
+    except api.images.ImageError as exc:
+        if "beyond automatic journal replay" not in str(exc) and "is not valid UTF-8 JSON" not in str(exc):
+            raise
+        raise RuntimeError(SETTINGS_DAMAGED + str(exc)) from exc
 
 
 def wifi_request(request):
@@ -231,9 +258,13 @@ def wifi(api, request):
         except api.FileRpcStatusError as exc:
             if exc.status not in (3, 4):
                 raise
+            jibo = FastJibo(api, port)
+            if jibo.blocks:
+                return var_edit(api, jibo, _wifi_change(api, network))
             print("The quick file write can't edit this robot's Wi-Fi files; using the whole-var write "
                   "(it saves a backup of var first).", flush=True)
-            result = api.configure_wifi_live(ssid, password, open_network, port=port, confirmation=yes)
+            with settings_write():
+                result = api.configure_wifi_live(ssid, password, open_network, port=port, confirmation=yes)
     finally:
         password = request = network = None
     if result.get("status") not in ("verified", "already current", "unchanged"):
@@ -497,6 +528,7 @@ def mod(api, request):
     try:
         port = robot(api)
         system, services = bench_packages(api)
+        undo_stopped(api, FastJibo(api, port))
         if request.get("backup"):
             saved = backup(api, backup_request(request), port)
             if saved["skills"] == "stopped":
@@ -529,8 +561,19 @@ def backup_summary(saved):
 BEAKER = "https://joap.5x1.com"  # 5x1's update server; Jibo asks it the same question for his own updates
 LAYOUT = ("This Jibo's storage isn't laid out like the Jibos BEep knows, so BEep won't install 5x1 on him. "
           "Nothing on Jibo was changed.")
-PARTWAY = ("BEep stopped partway through installing 5x1. Put Jibo back in RCM mode and run Mod Jibo again to finish. "
-           "Until then he may not start.\n\nDetails: ")
+PARTWAY = ("BEep stopped partway through changing Jibo's storage. Don't start him yet: put him back in RCM mode and run "
+           "Mod Jibo again on this same computer, which kept what it needs to put that right.\n\nDetails: ")
+UNDO_PARTWAY = ("BEep was putting back what an earlier step left half-changed on Jibo, and didn't finish. Don't start him yet: "
+                "put him back in RCM mode and do this step again on this same computer.\n\nDetails: ")
+SETTINGS_PARTWAY = ("BEep stopped partway through saving Jibo's settings. Don't start him yet: put him back in RCM mode and "
+                    "do this step again on this same computer.\n\nDetails: ")
+SETTINGS_DAMAGED = ("Jibo's settings are only partly saved, probably by a step that stopped partway. If that was on another "
+                    "computer, run the same step again there: that computer kept what it needs to put them right. If not, "
+                    "keep him turned off and ask for help on the Jibo Revival forum. Nothing on Jibo was changed.\n\n"
+                    "Details: ")
+UNSAFE_REPAIR = ("The list of files on Jibo's storage is damaged, and BEep can't repair it without risking his memories, "
+                 "photos or calibration, so it didn't try. Nothing was repaired or installed. Keep him turned off, keep "
+                 "every backup you have of him, and ask for help on the Jibo Revival forum.")
 NO_SETUP = ("Mod Jibo leaves Jibo in 5x1's setup screens, and the USB program BEep started on him can't put them on. "
             "Nothing on Jibo was changed. Update BEep, put Jibo back in RCM mode and try again.")
 NO_SETUP_SLOW = ("Mod Jibo leaves Jibo in 5x1's setup screens. In slow mode BEep can only put them on from a full backup "
@@ -830,7 +873,9 @@ class SlowJibo:
         import jibo_bench
         part = copy.copy(self.emmc)
         part.base_sector = self.layout[name]["first_lba"]
-        return jibo_bench.ReadHashes(part)
+        device = jibo_bench.ReadHashes(part)
+        device.partition = name
+        return device
 
     def read_var(self, directory):
         var = self.layout["var"]
@@ -852,10 +897,45 @@ class SlowJibo:
 MOD_SPACE = 8 * 10 ** 9
 
 
+def unfinished(directory):
+    """The records of changes to Jibo's storage that started and weren't finished (toolkit jibo_blocks.replace_blocks)."""
+    return list(Path(directory).rglob("rollback-blocks.json"))
+
+
 def drop_working_copies(directory):
-    """Delete a Mod Jibo folder, unless it holds the originals of blocks that may already have been changed on Jibo."""
-    if not (directory / "skills" / "rollback-blocks.json").exists():
+    """Delete a Mod Jibo folder, but keep the originals of blocks that may already have been changed on Jibo."""
+    records = unfinished(directory)
+    if not records:
         shutil.rmtree(directory, ignore_errors=True)
+    elif all('"new"' in record.read_text() for record in records):  # up to 2.3.3, undoing needs the images beside it
+        for path in Path(directory).rglob("*"):
+            if path.is_file() and not path.name.startswith("rollback-blocks."):
+                path.unlink()
+
+
+def undo_stopped(api, jibo):
+    """Put back what a step that stopped partway on this computer had changed on this Jibo, newest first. A record
+    that doesn't fit him (another Jibo, or he has started since) is left alone; the check before an edit then finds
+    any damage."""
+    records = [record for kind in ("mod-jibo", "restore", "var-edit", "slow-edit") for folder in api.BACKUP_ROOT.glob(kind + "-*")
+               for record in unfinished(folder)]
+    for record in sorted(records, key=lambda path: path.stat().st_mtime, reverse=True):
+        import jibo_bench
+        try:
+            name = json.loads(record.read_text()).get("partition")
+        except (OSError, ValueError):
+            continue
+        name = name or (record.parent.name if record.parent.name in jibo.sizes else "var")  # up to 2.3.3: not in the record
+        device = jibo.device(name)
+        try:
+            if device is None or not jibo_bench.undo(device, record.parent, say):
+                continue
+        except Exception as exc:
+            raise RuntimeError(UNDO_PARTWAY + str(exc)) from exc
+        record.unlink()
+        folder = api.BACKUP_ROOT / record.relative_to(api.BACKUP_ROOT).parts[0]
+        if not unfinished(folder):
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def make_room(api, anyway=False):
@@ -875,8 +955,10 @@ def install_5x1(api, jibo, wifi, saved, system, services):
     directory = Path(api._new_operation_dir(None, "mod-jibo"))
     try:
         return _install_5x1(api, jibo, wifi, saved, system, services, directory)
-    except BaseException:
+    except BaseException as exc:
         drop_working_copies(directory)
+        if unfinished(directory) and isinstance(exc, Exception) and not str(exc).startswith(PARTWAY):
+            raise RuntimeError(PARTWAY + str(exc)) from exc
         raise
 
 
@@ -911,7 +993,8 @@ def _install_5x1(api, jibo, wifi, saved, system, services, directory):
     before = backup_file(images["var"], "var", directory) if reference("var") else jibo.read_var(directory)
     edited = directory / "edited-var.img"
     say("Setting Jibo's mode, Wi-Fi network and update server…")
-    var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
+    with readable_settings(api):
+        var = bench.edit_var(before, edited, wifi["ssid"], wifi["password"], wifi["open"])
     say("Mode: " + var["previous_mode"] + " → " + var["mode"])
     if var.get("phoenix_hosts_removed"):
         say("Took Phoenix's server names out of Jibo's hosts file.")
@@ -919,7 +1002,7 @@ def _install_5x1(api, jibo, wifi, saved, system, services, directory):
     # BEam goes on over USB like BEnch, for every robot, replacing every skill folder (stock's, Phoenix's or any
     # other). Every robot ends in oobe mode and needs BEam's setup skill, so without a way to write only changed
     # blocks into the skills partition (old loader, or slow mode with no backup to edit) he is refused.
-    beam = {}
+    beam, shared = {}, []
     can_beam = jibo.device("skills") is not None and not (jibo.slow and not reference("skills"))
     if var["oobe"] and not can_beam:
         raise RuntimeError(NO_SETUP if jibo.device("skills") is None else NO_SETUP_SLOW)
@@ -933,14 +1016,8 @@ def _install_5x1(api, jibo, wifi, saved, system, services, directory):
     if beam:  # first: it can still refuse (a partition that wasn't shut down cleanly) before anything is written
         say("Adding 5x1's skills and setup screens…")
         skills = reference("skills") or (not jibo.slow and jibo.local_copy("skills", directory)) or None
-        try:
-            bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                                  reference=skills, log=say)
-        except bench.BenchError as exc:
-            if "shut down cleanly" not in str(exc) or jibo.slow:
-                raise
-            bench.replace_folders(jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills",
-                                  reference=tidy_skills(jibo, directory, skills), log=say)
+        shared = edit_healthy(jibo, "skills", directory, skills, lambda source: bench.replace_folders(
+            jibo.device("skills"), jibo.sizes["skills"], beam, directory / "skills", reference=source, log=say))
     try:
         for number, slot in enumerate(order, 1):
             say("Installing 5x1's system ({} of 2)…".format(number))
@@ -955,54 +1032,111 @@ def _install_5x1(api, jibo, wifi, saved, system, services, directory):
     for folder in [directory, packages_folder(api)] + sorted(set(api.BACKUP_ROOT.glob("var-backup-*")) - copies_before):
         shutil.rmtree(folder, ignore_errors=True)
     return {"status": "installed", "previous_mode": var["previous_mode"], "mode": var["mode"], "oobe": var["oobe"],
-            "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam) and var["oobe"], "beam": bool(beam)}
+            "ssid": wifi["ssid"], "services": services_result.get("status"), "setup_skill": bool(beam) and var["oobe"], "beam": bool(beam),
+            "check_files": shared}
 
 
-def tidy_skills(jibo, directory, source=None):
-    """Skills wasn't shut down cleanly (RCM cuts his power): read all of it, let e2fsck replay its journal on a
-    copy (what Jibo's own boot would do), write the blocks that changed and read them back. Returns the tidy
-    copy, which now matches Jibo, for the edit to start from. source: the backup just made, read instead of Jibo."""
+def edit_healthy(jibo, name, directory, source, edit, keep=True):
+    """edit(source) on a partition whose filesystem e2fsck finds right, repairing it first when it isn't. source: a
+    whole copy of it, or None to read Jibo. Returns his files that may hold another file's data (see tidy)."""
     import jibo_bench as bench
+    try:
+        edit(source)
+        return []
+    except bench.Damaged:  # raised before anything was written
+        copy, shared = tidy(jibo, name, directory, source, keep)
+        edit(bench.FileSource(copy))
+        return shared
+
+
+def his_files(image, name):
+    """{path: everything but its time} of the files a personal backup would save from this partition's image."""
+    import jibo_files
+    found = {}
+
+    def add(entry, chunks=()):
+        digest = hashlib.sha256()
+        for chunk in chunks:
+            digest.update(chunk)
+        found[entry["path"]] = dict(entry, mtime=None, sha256=digest.hexdigest())
+    roots = jibo_files.personal_roots()["skills" if name == "skills" else "rootfs"]
+    jibo_files.capture(jibo_files.bench.FileSource(image).read, Path(image).stat().st_size, roots, add, log=lambda line: None)
+    return found
+
+
+def tidy(jibo, name, directory, source=None, keep=True):
+    """name's filesystem wasn't shut down cleanly (RCM cuts his power) or is damaged (up to BEep 2.3.3, a Mod run after
+    one that stopped partway): let e2fsck replay its journal and repair it on a copy, make sure his own files came
+    through unchanged (keep), write the blocks that changed and read them back. Returns the tidy copy, which now
+    matches Jibo, and those of his files that shared space with another file: they read the same before and after the
+    repair, but either file may have been written over the other before it. source: a whole copy, read instead of Jibo."""
+    import struct
+    import jibo_bench as bench
+    import jibo_blocks
     import jibo_images
-    device, size = jibo.device("skills"), jibo.sizes["skills"]
-    raw, tidy, step = directory / "skills-raw.img", directory / "skills-tidy.img", 64 << 20
+    device, size = jibo.device(name), jibo.sizes[name]
+    raw, copy, step = directory / (name + "-raw.img"), directory / (name + "-tidy.img"), 64 << 20
     size -= size % bench.BLOCK  # the tail after the last whole 4 KiB block isn't part of the filesystem
-    source = source or device
-    say("Jibo's skills partition wasn't shut down cleanly, so BEep reads all of it ({} MiB) and tidies it up "
-        "first, like Jibo does when he starts…".format(size >> 20))
-    with raw.open("wb") as out, tidy.open("wb") as copy:  # both written here: no GNU cp on Windows/macOS
-        bench._sparse(out)
-        bench._sparse(copy)  # otherwise Windows gives each of them the partition's full ~11 GB
-        out.truncate(size)
-        copy.truncate(size)
+    say("Jibo's {} partition needs tidying up first, so BEep goes through all of it ({} MiB)…".format(name, size >> 20))
+    images = [copy] if source else [raw, copy]
+    for image in images:  # both written here: no GNU cp on Windows/macOS
+        with image.open("wb") as out:
+            bench._sparse(out)  # otherwise Windows gives each of them the partition's full ~11 GB
+            out.truncate(size)
+    for offset in range(0, size, step):
+        chunk = (source or device).read(offset, min(step, size - offset))
+        if chunk != bytes(len(chunk)):  # keep the copies sparse
+            for image in images:
+                with image.open("r+b") as out:
+                    out.seek(offset)
+                    out.write(chunk)
+        say(progress_line("Read", offset + len(chunk), size))
+    source = source or bench.FileSource(raw)
+
+    def e2fsck(*options):
+        run = subprocess.run([shutil.which("e2fsck"), *options, jibo_images._host_path(copy)], capture_output=True,
+                             text=True, errors="replace", timeout=3600)
+        return run.returncode, run.stdout
+    unreadable = (bench.BenchError, struct.error, IndexError, ValueError, RecursionError)
+    e2fsck("-y", "-E", "journal_only")  # his newest changes may still be in the journal; what's left is for the checks below
+    try:
+        before = his_files(copy, name) if keep else None
+    except unreadable as exc:
+        raise RuntimeError(UNSAFE_REPAIR + "\n\nDetails: " + str(exc)) from exc
+    code, report = e2fsck("-f", "-p")
+    if code not in (0, 1):
+        code, report = e2fsck("-f", "-y")
+    jibo_images._check_ext4(copy)
+    if keep and his_files(copy, name) != before:
+        raise RuntimeError(UNSAFE_REPAIR)
+    shared = sorted({path for path in re.findall(r"^File (/.*?) \(inode #", report, re.M) if path in (before or ())})
+    changed, originals = [], {0: source.read(0, bench.BLOCK)}
+    with copy.open("rb") as b:
         for offset in range(0, size, step):
-            chunk = source.read(offset, min(step, size - offset))
-            if chunk != bytes(len(chunk)):  # keep the copies sparse
-                for f in (out, copy):
-                    f.seek(offset)
-                    f.write(chunk)
-            say(progress_line("Read", offset + len(chunk), size))
-    jibo_images._replay_journal_on_copy(tidy)
-    changed = []
-    with raw.open("rb") as a, tidy.open("rb") as b:
-        for offset in range(0, size, step):
-            x, y = a.read(step), b.read(step)
-            if x != y:
-                changed += [(offset + i) // bench.BLOCK for i in range(0, len(x), bench.BLOCK)
-                            if x[i:i + bench.BLOCK] != y[i:i + bench.BLOCK]]
-    stream, local = bench._image_units(raw)
-    with stream:  # Jibo must still hold what was read (also lets the mailbox write these blocks)
-        if bench._differing(device, changed, local, say):
-            raise RuntimeError("Jibo's skills partition doesn't match what BEep read, so nothing was written. "
-                               "Run Mod Jibo again.")
-    raw.unlink()
-    say("Writing the tidied {} KiB…".format(len(changed) * bench.BLOCK >> 10))
-    stream, local = bench._image_units(tidy)
-    with stream:
-        bench._write(device, local, changed, say)
-        if bench._differing(device, changed, local, say):
-            raise RuntimeError(PARTWAY + "Jibo's skills partition didn't read back as tidied.")
-    return tidy
+            y = b.read(step)
+            x = source.read(offset, len(y))
+            for i in range(0, len(x), bench.BLOCK) if x != y else ():
+                if x[i:i + bench.BLOCK] != y[i:i + bench.BLOCK]:
+                    changed.append((offset + i) // bench.BLOCK)
+                    originals[changed[-1]] = x[i:i + bench.BLOCK]
+    # Jibo must still hold what was read (also lets the mailbox write these blocks)
+    if bench._differing(device, originals, originals.__getitem__, say):
+        raise RuntimeError("Jibo's {} partition doesn't match what BEep read, so nothing was written. "
+                           "Run this step again.".format(name))
+    if changed:
+        say("Writing the tidied {} KiB…".format(len(changed) * bench.BLOCK >> 10))
+        work = directory / ("tidy-" + name)
+        work.mkdir(exist_ok=True)
+        stream, new = bench._image_units(copy)
+        with stream:
+            jibo_blocks.replace_blocks(device, changed, originals.__getitem__, new, work, say, name)
+            if bench._differing(device, changed, new, say):
+                raise RuntimeError("Jibo's {} partition didn't read back as tidied.".format(name))
+        jibo_blocks.finished(work)
+    raw.unlink(missing_ok=True)
+    if shared:
+        say("Some of his files shared space with other files, so have a look at them: " + ", ".join(shared))
+    return copy, shared
 
 
 # -- Restoring a personal backup ----------------------------------------------------------------------------
@@ -1034,17 +1168,20 @@ def restore(api, request, jibo=None):
     directory = Path(api._new_operation_dir(None, "restore"))
     edited = directory / "backup-var.img"
     reader.expand("var", edited)
+    undo_stopped(api, jibo)
     before = jibo.read_var(directory)
     try:
         for name, file_set in reader.file_sets.items():
             say("Putting his files back on " + name + "…")
-            jibo_files.restore(jibo.device(name), jibo.sizes[name], file_set, reader.file_chunks, directory / name,
-                               log=say)
+            source = None if jibo.slow else jibo.local_copy(name, directory)
+            edit_healthy(jibo, name, directory, source, lambda source: jibo_files.restore(
+                jibo.device(name), jibo.sizes[name], file_set, reader.file_chunks, directory / name, log=say,
+                reference=source), keep=False)  # the backup's files replace his, whatever state they are in
         say("Putting his settings back…")
         jibo.write_var(before, edited, directory)
     except Exception as exc:
-        raise RuntimeError("The restore didn't finish. Put Jibo back in RCM mode and restore again.\n\nDetails: " +
-                           str(exc)) from exc
+        raise RuntimeError("The restore didn't finish. Don't start Jibo yet: put him back in RCM mode and restore again on "
+                           "this same computer.\n\nDetails: " + str(exc)) from exc
     shutil.rmtree(directory, ignore_errors=True)
     return {"status": "restored", "file": str(reader.path),
             "files": sum(e["type"] == "file" for s in reader.file_sets.values() for e in s["entries"])}
@@ -1079,22 +1216,23 @@ def slow_backup(api, request, emmc=None, layout=None):
                        lambda name, work: nullcontext(jibo.device(name).read))
 
 
-def slow_var_edit(api, change):
-    """Slow mode's var steps: read var, edit a copy, then write only the changed 4 KiB blocks, checked first and
-    read back after (jibo_blocks.write_changed_blocks)."""
-    import jibo_blocks
-    emmc, layout = slow_emmc(api)
-    var = layout["var"]
-    directory = Path(api._new_operation_dir(prefix="slow-edit"))
-    reference = emmc.read_to_file(var["first_lba"], var["size_bytes"] // 512, directory / "var.img", "Reading var in slow mode")
-    edited = directory / "edited-var.img"
-    details = change(Path(reference), edited, directory)
-    emmc.base_sector = var["first_lba"]
-    result = jibo_blocks.write_changed_blocks(emmc, reference, edited, directory,
-                                              log=lambda line: print(line, flush=True))
-    edited.unlink()
-    (directory / "var.img").unlink(missing_ok=True)  # the changed blocks' originals stay as the rollback copy
-    return dict(details, status=result["status"], blocks_written=result["blocks"], mode_folder=str(directory))
+def var_edit(api, jibo, change):
+    """int-developer's and Wi-Fi's var step: read var, edit a copy, then write only the changed 4 KiB blocks, checked
+    first and read back after, so a stop partway is put right by the next try (undo_stopped)."""
+    undo_stopped(api, jibo)
+    directory = Path(api._new_operation_dir(prefix="var-edit"))
+    before, edited = jibo.read_var(directory), directory / "edited-var.img"
+    try:
+        with readable_settings(api):
+            details = change(Path(before), edited, directory)
+        result = jibo.write_var(before, edited, directory)
+    except Exception as exc:
+        drop_working_copies(directory)
+        if unfinished(directory):
+            raise RuntimeError(SETTINGS_PARTWAY + str(exc)) from exc
+        raise
+    shutil.rmtree(directory, ignore_errors=True)
+    return dict(details, status=result["status"], blocks_written=result["blocks"])
 
 
 def _int_developer_change(api):
@@ -1107,24 +1245,31 @@ def _int_developer_change(api):
     return change
 
 
+def _wifi_change(api, wifi):
+    def change(source, edited, directory):
+        edit = api.images.edit_wifi(source, edited, wifi["ssid"], wifi["password"], wifi["open"], compact=True)
+        return {"ssid": wifi["ssid"],
+                "startup_fixed": bool(edit["rtm2_wifi_startup_adjusted"] or edit["wifi_server_check_hook_added"])}
+    return change
+
+
 def slow(api, command, request):
     if command == "backup":
         return slow_backup(api, request)
     if command == "int-developer":
-        return slow_var_edit(api, _int_developer_change(api))
+        emmc, layout = slow_emmc(api)
+        return var_edit(api, SlowJibo(api, emmc, layout), _int_developer_change(api))
     if command == "restore":
         emmc, layout = slow_emmc(api)
         return restore(api, request, SlowJibo(api, emmc, layout))
     wifi = wifi_request(request)
     request.pop("password", None)
     if command == "wifi":
-        def change(source, edited, directory):
-            edit = api.images.edit_wifi(source, edited, wifi["ssid"], wifi["password"], wifi["open"], compact=True)
-            return {"ssid": wifi["ssid"],
-                    "startup_fixed": bool(edit["rtm2_wifi_startup_adjusted"] or edit["wifi_server_check_hook_added"])}
-        return slow_var_edit(api, change)
+        emmc, layout = slow_emmc(api)
+        return var_edit(api, SlowJibo(api, emmc, layout), _wifi_change(api, wifi))
     emmc, layout = slow_emmc(api)  # mod: one chip for the backup and the writes
     system, services = bench_packages(api)
+    undo_stopped(api, SlowJibo(api, emmc, layout))
     saved = slow_backup(api, backup_request(request), emmc, layout) if request.get("backup") else None
     if saved and saved["skills"] == "stopped":
         raise RuntimeError("Stopped during the backup of his memories, photos and skills. His system is saved in " +

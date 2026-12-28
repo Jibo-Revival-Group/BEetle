@@ -83,6 +83,12 @@ test('Mod Jibo: one USB step with fixed answers, a personal backup and no Wi-Fi,
     assert.doesNotMatch(outcome.next.join(' '), /BEnch|BEaker|joap|partition|DFU|OTA/); // plain words for owners
 });
 
+test('Mod Jibo: files that shared space with others before a repair are named first', async () => {
+    const outcome = await modflow.runMod(fakeIo([{ ok: true, check_files: ['/jibo/Photos/p1.jpg'] }]));
+    assert.match(outcome.next[0], /repaired Jibo's storage.*p1\.jpg/);
+    assert.match(outcome.next[1], /Unplug the USB cable/);
+});
+
 test('Mod Jibo: no fast USB program offers slow mode, which runs with a full backup', async () => {
     const io = fakeIo([{ ok: false, slow_mode: true, error: 'no loader' }, { ok: true, ssid: '', mode: 'oobe' }]);
     assert.strictEqual((await modflow.runMod(io)).step, 'installed');

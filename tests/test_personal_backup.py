@@ -203,6 +203,43 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(got, data, name)
         self.assertFalse(list(api.BACKUP_ROOT.glob("restore-*")))  # working copies go once it's verified
 
+    def test_a_restore_that_stopped_at_any_write_is_finished_by_the_next_one(self):
+        api, clean = self.api, {name: image.read_bytes() for name, image in self.api.disks.items()}
+        api._new_operation_dir = lambda out=None, prefix="x": Path(tempfile.mkdtemp(prefix=prefix + "-", dir=api.BACKUP_ROOT))
+        write, left = Device.write, [0]
+
+        def stopping(device, offset, data):
+            if left[0] <= 0:
+                raise OSError("USB error (simulated)")
+            left[0] -= 1
+            write(device, offset, data)
+        cut, stopped = 0, True
+        while stopped:
+            for name, data in clean.items():
+                api.disks[name].write_bytes(data)
+            self.debugfs("skills", "rm /jibo/Knowledge/memories.db\nrm /jibo/Photos/p1.jpg\n")
+            self.debugfs("var", "rm /jibo/credentials.json\nmkdir /jibo/new\n")
+            left[0] = cut
+            with unittest.mock.patch("sys.stdout"), unittest.mock.patch.object(Device, "write", stopping):
+                try:
+                    beep_dfu.restore(api, {"file": self.backup})
+                    stopped = False
+                except RuntimeError as exc:
+                    self.assertIn("Don't start Jibo yet", str(exc))
+            with self.subTest(cut=cut), unittest.mock.patch("sys.stdout"):
+                if stopped:
+                    beep_dfu.restore(api, {"file": self.backup})
+                self.assertEqual(api.disks["var"].read_bytes(), self.reader.read("var", 0, 2 * MIB))
+                for name in ("skills", "rootfsA"):
+                    self.assertEqual(subprocess.run(["e2fsck", "-fn", str(api.disks[name])], capture_output=True).returncode, 0)
+                for name, data in Jibo.PERSONAL.items():
+                    got = subprocess.run(["debugfs", "-R", "cat /" + name, str(api.disks["skills"])], capture_output=True).stdout
+                    self.assertEqual(got, data, name)
+            for folder in api.BACKUP_ROOT.glob("restore-*"):  # what stopped before changing anything
+                shutil.rmtree(folder)
+            cut += 1
+        self.assertGreater(cut, 6)
+
     def assert_refused(self, message, **request):
         snapshot = {name: image.read_bytes() for name, image in self.api.disks.items()}
         with self.assertRaisesRegex(RuntimeError, message):

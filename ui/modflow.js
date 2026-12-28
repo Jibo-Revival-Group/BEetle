@@ -78,8 +78,11 @@
 
     // What the owner does after Mod Jibo: BEep's last screen. All of 5x1 is on him and he is left in setup mode, so
     // there is nothing to install over the network: he starts in 5x1's setup screens.
-    function nextSteps() {
+    function nextSteps(result) {
+        const check = result && result.check_files || [];
         return [
+            ...(check.length ? ["BEep repaired Jibo's storage first. These files of his shared space with other files, so check that they're right, " +
+                'and keep your older backups in case one is not: ' + check.join(', ')] : []),
             'Unplug the USB cable, then press the RESET button under the hatch (the upper small button) to restart Jibo.',
             "He starts in 5x1's setup screens with 5x1 already on him: nothing else to install. Follow them on his screen.",
             'Keep him plugged in to power until he shows his setup screen. The first start can take 15 minutes or more.'
