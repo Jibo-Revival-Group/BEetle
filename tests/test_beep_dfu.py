@@ -575,7 +575,7 @@ class ModTests(unittest.TestCase):
                 self.run_mod(api)
         self.assertFalse(list(api.BACKUP_ROOT.glob("mod-jibo-*")))
 
-    def test_make_room_clears_old_leftovers_only_and_asks_below_8_gb(self):
+    def test_make_room_clears_old_leftovers_only_and_asks_below_14_gb(self):
         api = FakeToolkit("dfu")
         for name in ("mod-jibo-old", "mod-jibo-written", "mod-jibo-new", "Jibo"):
             (api.BACKUP_ROOT / name / "skills").mkdir(parents=True)
@@ -584,7 +584,7 @@ class ModTests(unittest.TestCase):
             if "mod-jibo-new" not in str(path):
                 os.utime(path, (1, 1))
         with unittest.mock.patch.object(beep_dfu.shutil, "disk_usage") as usage:
-            usage.return_value.free = 8 * 10 ** 9
+            usage.return_value.free = 14 * 10 ** 9
             beep_dfu.make_room(api)
             usage.return_value.free -= 1
             beep_dfu.make_room(api, True)

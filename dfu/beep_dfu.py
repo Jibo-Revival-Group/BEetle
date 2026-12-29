@@ -22,7 +22,7 @@ run as a separate program so the app itself never needs administrator rights.
 
 Every USB step takes {"slow": true} on stdin for slow mode: no RAM loader, raw eMMC through ShofEL while Jibo
 stays in RCM (much slower reads; var edits write only the changed blocks). When the RAM loader won't start, the
-result has "slow_mode": true so BEep can offer it. With under 8 GB free on this computer, mod stops before it starts
+result has "slow_mode": true so BEep can offer it. With under 14 GB free on this computer, mod stops before it starts
 with "low_space": true; {"low_space": true} on stdin runs it anyway.
   beep_dfu.py usb-helper      Windows: install the UsbDk driver (Windows asks for permission).
   beep_dfu.py self-check      CI: every bundled tool runs and the toolkit loads.
@@ -894,7 +894,7 @@ class SlowJibo:
         return jibo_blocks.write_changed_blocks(self.device("var").device, before, edited, directory, log=say)
 
 
-MOD_SPACE = 8 * 10 ** 9
+MOD_SPACE = 14 * 10 ** 9
 
 
 def unfinished(directory):
@@ -946,7 +946,7 @@ def make_room(api, anyway=False):
             drop_working_copies(directory)
     free = shutil.disk_usage(api.BACKUP_ROOT.parent).free
     if free < MOD_SPACE and not anyway:
-        raise LowSpace("This computer has {:.1f} GB free, and Mod Jibo may need 8 GB or more. Nothing on Jibo was "
+        raise LowSpace("This computer has {:.1f} GB free, and Mod Jibo may need 14 GB or more. Nothing on Jibo was "
                        "changed. Free up some space, then try again.".format(free / 1e9))
 
 
